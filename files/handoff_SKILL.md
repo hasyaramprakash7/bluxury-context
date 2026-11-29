@@ -1,7 +1,10 @@
 ---
 name: handoff
-description: Save where this session stopped into HANDOFF.md so a fresh, cheap session can continue the work. Use when the user types /handoff, says the chat is getting long, or wants to continue in a new session.
+description: Save where this session stopped into HANDOFF.md so a fresh, cheap session can continue the work. Use when the user types /handoff, or wants a hand-written handoff with decisions and gotchas (the automatic one already saves requests, files, commits and the task list).
 ---
+
+(luxury-context already saves an automatic handoff before every compact and when a chat ends. This skill adds the
+things only you can judge: decisions, preferences and gotchas.)
 
 Write `HANDOFF.md` in the root of the project being worked on (replace any older one). Keep it under 60 lines —
 it is read at the start of the next session, so every line costs tokens there. Write only facts the next session

@@ -1,4 +1,4 @@
-"""Measures cheap-context on real projects, so savings are numbers and not guesses.
+"""Measures luxury-context on real projects, so savings are numbers and not guesses.
 
   py -3.11 bench.py search  <project> [<project> ...]   accuracy + tokens of search_code vs reading whole files
   py -3.11 bench.py trim    <project> -- <command>      what the trimmer does to a real command's output

@@ -1,14 +1,17 @@
-"""Installs cheap-context into Claude Code (user level, all projects). Safe to run again.
+"""Installs luxury-context into Claude Code (user level, all projects). Safe to run again.
 
   py -3.11 install.py                      install everything
+  py -3.11 install.py --compact-at 75      auto-compact when the context is 75% full (default 80; 0 = Claude's default)
   py -3.11 install.py --project <folder>   also add a starter CLAUDE.md to that project (if it has none)
-  py -3.11 install.py --index <folder>     also pre-build the search index for that project
+  py -3.11 install.py --index <folder>     also pre-build the code index for that project
 
 What it changes (uninstall.py undoes all of it):
-  ~/.claude/settings.json      + PostToolUse hook (output trimmer)    — backed up first to ~/.claude/backups/
-  ~/.claude.json (via CLI)     + MCP server "cheap-context" (search_code)
-  ~/.claude/skills/handoff/    + the /handoff skill
+  ~/.claude/settings.json      + hooks: output trimmer (PostToolUse) and automatic handoff (PreCompact, PostCompact,
+                                 SessionStart, SessionEnd); env CLAUDE_AUTOCOMPACT_PCT_OVERRIDE — backed up first
+  ~/.claude.json (via CLI)     + MCP server "luxury-context" (repo_map, outline, find_symbol, find_references, search_code)
+  ~/.claude/skills/handoff/    + the /handoff skill (a hand-written handoff, when you want one)
   ~/.claude/CLAUDE.md          + a short "saving tokens" block between markers
+An older "cheap-context" install is removed on the way.
 """
 from __future__ import annotations
 
@@ -16,55 +19,87 @@ import json
 import shutil
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles default to cp1252
-import time
-from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CLAUDE = Path.home() / ".claude"
 SETTINGS = CLAUDE / "settings.json"
 PY = Path(sys.executable).as_posix()
-# the search server runs in the project's own venv when present (it has tree-sitter); hooks need only the stdlib
+# the MCP server runs in the project's own venv when present (it has tree-sitter); hooks need only the stdlib
 _venv = HERE / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 SERVER_PY = _venv.as_posix() if _venv.exists() else PY
-MARK_START, MARK_END = "<!-- cheap-context:start -->", "<!-- cheap-context:end -->"
+NAME = "luxury-context"
+MARKS = [("<!-- luxury-context:start -->", "<!-- luxury-context:end -->"),
+         ("<!-- cheap-context:start -->", "<!-- cheap-context:end -->")]  # second: the old name
+OURS = ("trim_hook.py", "handoff_hook.py")
+HANDOFF_EVENTS = {"PreCompact": "", "PostCompact": "", "SessionStart": "", "SessionEnd": ""}
+COMPACT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 
 
 def step(msg):
     print(" ✓", msg)
 
 
-def install_hook():
+def remove_our_hooks(settings: dict) -> None:
+    hooks = settings.get("hooks", {})
+    for event in list(hooks):
+        hooks[event] = [g for g in hooks[event] if not any(n in json.dumps(g) for n in OURS)]
+        if not hooks[event]:
+            del hooks[event]
+    if "hooks" in settings and not settings["hooks"]:
+        del settings["hooks"]
+
+
+def cmd(script: str) -> str:
+    return f'"{PY}" "{(HERE / script).as_posix()}"'
+
+
+def install_settings(compact_at: int):
     CLAUDE.mkdir(exist_ok=True)
     settings = json.loads(SETTINGS.read_text("utf-8")) if SETTINGS.exists() else {}
     if SETTINGS.exists():
         (CLAUDE / "backups").mkdir(exist_ok=True)
-        bak = CLAUDE / "backups" / f"settings.json.before-cheap-context-{time.strftime('%Y%m%d-%H%M%S')}"
+        bak = CLAUDE / "backups" / f"settings.json.before-{NAME}-{time.strftime('%Y%m%d-%H%M%S')}"
         shutil.copy2(SETTINGS, bak)
         step(f"backed up settings to {bak}")
-    post = settings.setdefault("hooks", {}).setdefault("PostToolUse", [])
-    post[:] = [g for g in post if "trim_hook.py" not in json.dumps(g)]  # no duplicates on re-run
-    post.append({"matcher": "Bash|PowerShell",
-                 "hooks": [{"type": "command", "command": f'"{PY}" "{(HERE / "trim_hook.py").as_posix()}"', "timeout": 20}]})
-    SETTINGS.write_text(json.dumps(settings, indent=2), "utf-8")
+    remove_our_hooks(settings)  # no duplicates on re-run, and drops an old cheap-context path
+    hooks = settings.setdefault("hooks", {})
+    hooks.setdefault("PostToolUse", []).append(
+        {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": cmd("trim_hook.py"), "timeout": 20}]})
     step("output trimmer hook added (Bash and PowerShell output over 6,000 characters)")
+    for event, matcher in HANDOFF_EVENTS.items():
+        hooks.setdefault(event, []).append(
+            {"matcher": matcher, "hooks": [{"type": "command", "command": cmd("handoff_hook.py"), "timeout": 30}]})
+    step("automatic handoff hooks added (saved before every compact and at the end of every chat)")
+    env = settings.setdefault("env", {})
+    if compact_at > 0:
+        env[COMPACT_ENV] = str(compact_at)
+        step(f"auto-compact at {compact_at}% of the context window")
+    else:
+        env.pop(COMPACT_ENV, None)
+    if not env:
+        del settings["env"]
+    SETTINGS.write_text(json.dumps(settings, indent=2), "utf-8")
 
 
 def install_mcp():
     claude = shutil.which("claude")
     if not claude:
         print(" ! 'claude' command not found: add the MCP server by hand:\n"
-              f'   claude mcp add --scope user cheap-context -- "{SERVER_PY}" "{(HERE / "server.py").as_posix()}"')
+              f'   claude mcp add --scope user {NAME} -- "{SERVER_PY}" "{(HERE / "server.py").as_posix()}"')
         return
-    subprocess.run([claude, "mcp", "remove", "--scope", "user", "cheap-context"], capture_output=True)
-    r = subprocess.run([claude, "mcp", "add", "--scope", "user", "cheap-context", "--", SERVER_PY, str(HERE / "server.py")],
+    for old in (NAME, "cheap-context"):
+        subprocess.run([claude, "mcp", "remove", "--scope", "user", old], capture_output=True)
+    r = subprocess.run([claude, "mcp", "add", "--scope", "user", NAME, "--", SERVER_PY, str(HERE / "server.py")],
                        capture_output=True, text=True)
     if r.returncode:
         print(" ! MCP add failed:", (r.stderr or r.stdout).strip())
     else:
-        step("search_code tool registered (MCP server 'cheap-context', user scope)")
+        step(f"code tools registered (MCP server '{NAME}', user scope, {'venv' if SERVER_PY != PY else 'system'} Python)")
 
 
 def install_skill():
@@ -76,17 +111,17 @@ def install_skill():
 
 def install_memory_block():
     path = CLAUDE / "CLAUDE.md"
-    text = path.read_text("utf-8") if path.exists() else ""
-    text = strip_block(text)
+    text = strip_block(path.read_text("utf-8") if path.exists() else "")
     block = (HERE / "files" / "user_CLAUDE_block.md").read_text("utf-8").strip()
     path.write_text((text.rstrip() + "\n\n" if text.strip() else "") + block + "\n", "utf-8")
     step("token-saving rules added to ~/.claude/CLAUDE.md")
 
 
 def strip_block(text: str) -> str:
-    if MARK_START in text and MARK_END in text:
-        a, b = text.index(MARK_START), text.index(MARK_END) + len(MARK_END)
-        text = text[:a].rstrip() + "\n" + text[b:].lstrip()
+    for start, end in MARKS:
+        if start in text and end in text:
+            a, b = text.index(start), text.index(end) + len(end)
+            text = text[:a].rstrip() + "\n" + text[b:].lstrip()
     return text
 
 
@@ -103,21 +138,37 @@ def project_memory(folder: str):
     step(f"project memory written: {target}")
 
 
+def arg(argv, flag):
+    return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else None
+
+
+def migrate_data():
+    """Older versions kept indexes in %LOCALAPPDATA%; the desktop app redirects that folder, so use ~/.luxury-context."""
+    import os
+    new = Path(os.environ.get("LUXURY_CONTEXT_HOME") or Path.home() / ".luxury-context")
+    local = os.environ.get("LOCALAPPDATA")
+    for old in ([Path(local) / NAME, Path(local) / "cheap-context"] if local else []):
+        if old.is_dir() and not new.exists():
+            shutil.move(str(old), str(new))
+            step(f"moved existing indexes from {old} to {new}")
+        elif old.is_dir():
+            shutil.rmtree(old, ignore_errors=True)
+            step(f"removed old data folder {old}")
+
+
 def main(argv):
-    print("Installing cheap-context …")
-    install_hook()
+    print(f"Installing {NAME} …")
+    migrate_data()
+    install_settings(int(arg(argv, "--compact-at") or 80))
     install_mcp()
     install_skill()
     install_memory_block()
-    for flag, fn in (("--project", project_memory), ("--index", None)):
-        if flag in argv and argv.index(flag) + 1 < len(argv):
-            folder = argv[argv.index(flag) + 1]
-            if fn:
-                fn(folder)
-            else:
-                print(" … building search index (first time can take a few minutes)")
-                subprocess.run([SERVER_PY, str(HERE / "server.py"), "--index", folder])
-    print("Done. Start a NEW Claude Code session so it loads the hook, the tool and the skill.")
+    if arg(argv, "--project"):
+        project_memory(arg(argv, "--project"))
+    if arg(argv, "--index"):
+        print(" … building the code index (first time can take a few minutes)")
+        subprocess.run([SERVER_PY, str(HERE / "server.py"), "--index", arg(argv, "--index")])
+    print("Done. Start a NEW Claude Code session so it loads the hooks, the tools and the skill.")
 
 
 if __name__ == "__main__":

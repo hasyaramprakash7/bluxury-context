@@ -1,0 +1,209 @@
+"""End-to-end tests: a small multi-language project, every MCP tool over real stdio, and both hooks.
+
+  .venv/Scripts/python -m unittest discover -s tests -v      (Windows)
+  .venv/bin/python -m unittest discover -s tests -v          (macOS / Linux)
+
+Uses a temporary LUXURY_CONTEXT_HOME, so your real indexes and handoffs are never touched.
+Ollama is not needed (embeddings are switched off here; search runs keyword-only).
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+HOME = tempfile.mkdtemp(prefix="luxury-home-")
+os.environ["LUXURY_CONTEXT_HOME"] = HOME
+os.environ["LUXURY_CONTEXT_OLLAMA"] = "http://127.0.0.1:9"  # nothing listens there: keyword-only search
+sys.path.insert(0, str(HERE))
+from mcp_client import MCPClient  # noqa: E402
+
+FILES = {
+    "billing/invoice.py": '''"""Invoices."""
+TAX_RATES = {"IN": 0.18, "US": 0.07}
+
+
+class Invoice:
+    def __init__(self, lines):
+        self.lines = lines
+
+    def total_with_tax(self, country):
+        """Sum of the lines plus the country's sales tax."""
+        subtotal = sum(self.lines)
+        return subtotal * (1 + TAX_RATES[country])
+
+
+def send_reminder(invoice, email):
+    # emails the customer when an invoice is overdue
+    return f"to {email}: {invoice.total_with_tax('IN')}"
+''',
+    "web/cart.js": '''// Shopping cart for the web shop.
+export const MAX_ITEMS = 50;
+
+/** Adds an item to the cart, refusing more than MAX_ITEMS. */
+export function addItem(cart, item) {
+  if (cart.length >= MAX_ITEMS) throw new Error('cart full');
+  return [...cart, item];
+}
+
+export const cartTotal = (cart) => cart.reduce((sum, it) => sum + it.price, 0);
+''',
+    "web/App.tsx": '''import { addItem, cartTotal } from './cart';
+
+export default function App({ items }: { items: number[] }) {
+  const total = cartTotal(items);
+  return <div onClick={() => addItem(items, 1)}>{total}</div>;
+}
+''',
+    "svc/main.go": '''package main
+
+const DefaultPort = 8080
+
+// Server serves the shop API.
+type Server struct{ port int }
+
+func (s *Server) Start() error {
+	return nil
+}
+''',
+    "README.md": "# Shop\nA tiny shop used by the luxury-context tests.\n",
+}
+
+
+class Tools(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(tempfile.mkdtemp(prefix="luxury-proj-"))
+        for rel, text in FILES.items():
+            p = cls.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, "utf-8")
+        cls.c = MCPClient([sys.executable, str(HERE / "server.py")], cwd=str(cls.root),
+                          env={"LUXURY_CONTEXT_ROOT": str(cls.root)})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.c.close()
+
+    def test_tools_listed(self):
+        names = {t["name"] for t in self.c.tools()}
+        self.assertTrue({"repo_map", "outline", "find_symbol", "find_references", "search_code", "index_status"} <= names)
+
+    def test_find_symbol_function_method_constant(self):
+        out = self.c.call("find_symbol", {"name": "total_with_tax"})
+        self.assertIn("billing/invoice.py", out)
+        self.assertIn("return subtotal * (1 + TAX_RATES[country])", out)
+        self.assertIn("Invoice.total_with_tax", self.c.call("find_symbol", {"name": "Invoice.total_with_tax"}))
+        self.assertIn('"IN": 0.18', self.c.call("find_symbol", {"name": "TAX_RATES"}))
+        self.assertIn("MAX_ITEMS = 50", self.c.call("find_symbol", {"name": "MAX_ITEMS"}))
+        self.assertIn("reduce", self.c.call("find_symbol", {"name": "cartTotal"}))
+        self.assertIn("No symbol", self.c.call("find_symbol", {"name": "doesNotExist"}))
+
+    def test_languages(self):
+        try:
+            import tree_sitter_language_pack  # noqa: F401
+        except ImportError:
+            self.skipTest("tree-sitter-language-pack not installed: only Python is parsed")
+        self.assertIn("addItem", self.c.call("outline", {"path": "web/cart.js"}))
+        self.assertIn("App", self.c.call("outline", {"path": "web/App.tsx"}))
+        go = self.c.call("outline", {"path": "svc/main.go"})
+        self.assertIn("Start", go)
+        self.assertIn("DefaultPort", go)
+
+    def test_outline_has_lines_and_no_bodies(self):
+        out = self.c.call("outline", {"path": "billing/invoice.py"})
+        self.assertRegex(out, r"\d+-\d+ class Invoice")
+        self.assertNotIn("subtotal =", out)
+
+    def test_references(self):
+        out = self.c.call("find_references", {"name": "cartTotal"})
+        self.assertIn("web/App.tsx", out)
+
+    def test_search_plain_english(self):
+        out = self.c.call("search_code", {"query": "email the customer about an overdue invoice"})
+        self.assertIn("send_reminder", out.split("\n\n")[0])
+
+    def test_repo_map(self):
+        out = self.c.call("repo_map", {})
+        self.assertIn("billing/invoice.py", out)
+
+    def test_index_updates_when_file_changes(self):
+        p = self.root / "billing" / "refunds.py"
+        p.write_text("def refund_order(order_id):\n    return order_id\n", "utf-8")
+        self.assertIn("billing/refunds.py", self.c.call("find_symbol", {"name": "refund_order"}))
+        p.unlink()
+        self.assertIn("No symbol", self.c.call("find_symbol", {"name": "refund_order"}))
+
+
+def run_hook(script: str, data: dict, env: dict | None = None) -> str:
+    r = subprocess.run([sys.executable, str(HERE / script)], input=json.dumps(data).encode(), capture_output=True,
+                       env={**os.environ, **(env or {})})
+    assert r.returncode == 0, r.stderr.decode()
+    return r.stdout.decode()
+
+
+class Hooks(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="luxury-hook-"))
+        self.cwd = str(self.dir / "proj")
+        self.transcript = self.dir / "t.jsonl"
+        recs = [
+            {"type": "user", "message": {"role": "user", "content": "Build the invoice module please"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "1", "name": "Write", "input": {"file_path": self.cwd + "/invoice.py"}},
+                {"type": "tool_use", "id": "2", "name": "Bash", "input": {"command": "git commit -m x"}}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "2", "content": "[main abc1234] Add invoice module"}]}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Invoice module done; tests next."}]}},
+        ]
+        self.transcript.write_text("\n".join(json.dumps(r) for r in recs), "utf-8")
+
+    def ev(self, **kw):
+        return run_hook("handoff_hook.py", {"session_id": "s1", "cwd": self.cwd, "transcript_path": str(self.transcript),
+                                            **kw})
+
+    def test_compact_cycle_and_new_chat(self):
+        self.ev(hook_event_name="PreCompact", trigger="auto")
+        self.ev(hook_event_name="PostCompact", trigger="auto", compact_summary="SUMMARY-XYZ")
+        after = json.loads(self.ev(hook_event_name="SessionStart", source="compact"))
+        ctx = after["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("invoice.py", ctx)
+        self.assertIn("abc1234 Add invoice module", ctx)
+        self.assertNotIn("SUMMARY-XYZ", ctx)  # already in Claude's context after a compact
+        new = json.loads(self.ev(hook_event_name="SessionStart", source="startup"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("SUMMARY-XYZ", new)
+        self.assertIn("Build the invoice module", new)
+        self.assertEqual(self.ev(hook_event_name="SessionStart", source="resume"), "")
+
+    def test_session_end_saves(self):
+        self.ev(hook_event_name="SessionEnd", reason="exit")
+        new = json.loads(self.ev(hook_event_name="SessionStart", source="startup"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Invoice module done", new)
+
+    def test_off_switch_and_subagents(self):
+        self.ev(hook_event_name="SessionEnd")
+        self.assertEqual(run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
+                                                      "cwd": self.cwd}, {"LUXURY_CONTEXT_HANDOFF": "0"}), "")
+        self.assertEqual(self.ev(hook_event_name="SessionStart", source="startup", agent_id="sub1"), "")
+
+    def test_trimmer_keeps_errors(self):
+        out = "\n".join([f"compiling module {i} ok" for i in range(900)] + ["ERROR: disk full"] +
+                        [f"tail {i}" for i in range(100)])  # ~25,000 characters: over the 6,000 limit
+        data = {"tool_name": "Bash", "tool_input": {"command": "make build"},
+                "tool_response": {"stdout": out, "stderr": "", "interrupted": False, "isImage": False}}
+        new = json.loads(run_hook("trim_hook.py", data))["hookSpecificOutput"]["updatedToolOutput"]
+        self.assertLess(len(new["stdout"]), len(out) / 2)
+        self.assertIn("ERROR: disk full", new["stdout"])
+        self.assertIn("tail 99", new["stdout"])
+        data["tool_input"]["command"] = "cat big.log"  # deliberate reads are never trimmed
+        self.assertEqual(run_hook("trim_hook.py", data), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

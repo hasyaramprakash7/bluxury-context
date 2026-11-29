@@ -1,11 +1,11 @@
-"""cheap-context output trimmer: a Claude Code PostToolUse hook for Bash / PowerShell.
+"""luxury-context output trimmer: a Claude Code PostToolUse hook for Bash / PowerShell.
 
 Short output passes through untouched. Long output (default > 6,000 characters) is replaced, for Claude only, by:
 the first lines + the last lines + every error/warning line with a little context, and the path of a file that
 holds the complete output. The command itself is never changed, so permission prompts work exactly as before.
 
 Never trims deliberate reads (cat, head, tail, sed -n, type, Get-Content, git diff/show/log, less, more).
-Turn off for one command by adding the comment  # full  to it, or for everything with CHEAP_CONTEXT_TRIM=0.
+Turn off for one command by adding the comment  # full  to it, or for everything with LUXURY_CONTEXT_TRIM=0.
 """
 from __future__ import annotations
 
@@ -16,9 +16,9 @@ import sys
 import time
 from pathlib import Path
 
-LIMIT = int(os.environ.get("CHEAP_CONTEXT_TRIM_CHARS", "6000"))
+LIMIT = int(os.environ.get("LUXURY_CONTEXT_TRIM_CHARS", "6000"))
 HEAD, TAIL, MAX_ERR_LINES = 30, 50, 80
-LOGS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "cheap-context" / "logs"
+LOGS = Path(os.environ.get("LUXURY_CONTEXT_HOME") or Path.home() / ".luxury-context") / "logs"
 READS = re.compile(r"(^|[;&|(]\s*)(cat|head|tail|less|more|type|sed\s+-n|awk|jq|Get-Content|gc|git\s+(diff|show|log|blame))\b", re.I)
 ERR = re.compile(r"error|exception|traceback|failed|failure|fatal|panic|denied|not found|cannot|can't|warn|✗|✕|\bFAIL", re.I)
 
@@ -43,13 +43,13 @@ def shorten(text: str, log_path: Path) -> str:
         out.append(lines[i][:2000])
         last = i
     dropped = len(lines) - len(keep)
-    out.append(f"[cheap-context: {dropped} of {len(lines)} lines trimmed; complete output saved to {log_path} "
+    out.append(f"[luxury-context: {dropped} of {len(lines)} lines trimmed; complete output saved to {log_path} "
                "— Read it if you need the missing part]")
     return "\n".join(out)
 
 
 def main() -> None:
-    if os.environ.get("CHEAP_CONTEXT_TRIM", "1") == "0":
+    if os.environ.get("LUXURY_CONTEXT_TRIM", "1") == "0":
         return
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))

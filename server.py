@@ -1,4 +1,4 @@
-"""cheap-context: a local MCP server that lets an AI coding agent read only the code it needs.
+"""luxury-context: a local MCP server that lets an AI coding agent read only the code it needs.
 
 Tools
   repo_map         ranked map of the project's most important files and symbols (PageRank), within a token budget
@@ -11,7 +11,7 @@ Tools
 Parsing: tree-sitter (tree-sitter-language-pack, 300+ languages, grammars downloaded on first use). Without it:
 Python's built-in ast for .py files and fixed line windows for everything else. Embeddings: Ollama
 nomic-embed-text when it is running, otherwise keyword search only. MCP over stdio, newline-delimited JSON-RPC.
-The index lives in %LOCALAPPDATA%/cheap-context (or ~/.cache/cheap-context), never inside your project.
+The index lives in ~/.luxury-context (or $LUXURY_CONTEXT_HOME), never inside your project.
 """
 from __future__ import annotations
 
@@ -25,19 +25,21 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.0.0"
-INDEX_FORMAT = 4
-OLLAMA = os.environ.get("CHEAP_CONTEXT_OLLAMA", "http://127.0.0.1:11434")
-EMBED_MODEL = os.environ.get("CHEAP_CONTEXT_EMBED_MODEL", "nomic-embed-text")
-STORE = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache") / "cheap-context"
+VERSION = "3.0.0"
+INDEX_FORMAT = 6
+OLLAMA = os.environ.get("LUXURY_CONTEXT_OLLAMA", "http://127.0.0.1:11434")
+EMBED_MODEL = os.environ.get("LUXURY_CONTEXT_EMBED_MODEL", "nomic-embed-text")
+STORE = Path(os.environ.get("LUXURY_CONTEXT_HOME") or Path.home() / ".luxury-context")
 WINDOW, OVERLAP, MAX_SYMBOL_CHUNK = 60, 10, 150
 MAX_FILE_BYTES, MAX_FILES = 400_000, 8000
-VEC_WEIGHT = float(os.environ.get("CHEAP_CONTEXT_VEC_WEIGHT", "0.5"))
-DATA_WEIGHT = float(os.environ.get("CHEAP_CONTEXT_DATA_WEIGHT", "0.8"))
+VEC_WEIGHT = float(os.environ.get("LUXURY_CONTEXT_VEC_WEIGHT", "0.35"))
+ADAPTIVE = os.environ.get("LUXURY_CONTEXT_ADAPTIVE", "1") != "0"
+DATA_WEIGHT = float(os.environ.get("LUXURY_CONTEXT_DATA_WEIGHT", "0.8"))
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", ".venv", "venv", "env", "__pycache__", ".next", ".nuxt",
              ".vite", "coverage", ".mypy_cache", ".pytest_cache", ".ruff_cache", "target", "out", "bin", "obj",
              ".idea", ".vscode", ".gradle", "Pods", "vendor", ".dart_tool", ".terraform"}
@@ -66,18 +68,21 @@ except Exception:  # noqa: BLE001
 
 
 def log(*a):
-    print("[cheap-context]", *a, file=sys.stderr, flush=True)
+    print("[luxury-context]", *a, file=sys.stderr, flush=True)
 
 
 # ------------------------------------------------------------------ text helpers
 def stem(w: str) -> str:
     """Light English stemming so 'campaigns', 'sending', 'limited' match 'campaign', 'send', 'limit'."""
     if len(w) > 5:
-        for suf in ("ings", "ing", "ies", "ers", "ed", "es", "er", "s"):
+        for suf in ("ings", "ing", "ies", "ied", "ers", "ed", "es", "er", "s"):
             if w.endswith(suf) and len(w) - len(suf) >= 4:
-                return w[: -len(suf)] + ("y" if suf == "ies" else "")
+                w = w[: -len(suf)] + ("y" if suf in ("ies", "ied") else "")
+                break
     elif len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
-        return w[:-1]
+        w = w[:-1]
+    if len(w) > 4 and w.endswith("e"):  # serve / served / serving -> serv
+        w = w[:-1]
     return w
 
 
@@ -109,13 +114,43 @@ def norm(v):
     return [x / n for x in v]
 
 
-def embed(texts: list[str]) -> list[list[float]] | None:
+class Unreachable(Exception):
+    pass
+
+
+def _embed_call(texts: list[str]) -> list[list[float]]:
+    req = urllib.request.Request(f"{OLLAMA}/api/embed", data=json.dumps({"model": EMBED_MODEL, "input": texts,
+                                                                         "truncate": True}).encode(),
+                                 headers={"Content-Type": "application/json"})
     try:
-        req = urllib.request.Request(f"{OLLAMA}/api/embed", data=json.dumps({"model": EMBED_MODEL, "input": texts}).encode(),
-                                     headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=180) as r:
             return json.load(r)["embeddings"]
-    except Exception as exc:  # noqa: BLE001  no Ollama -> keyword search only
+    except urllib.error.HTTPError:
+        raise  # Ollama is there but refused this input
+    except Exception as exc:  # noqa: BLE001  connection refused, timeout …
+        raise Unreachable(exc) from exc
+
+
+def embed_batch(texts: list[str]) -> list[list[float] | None]:
+    """Vectors for texts; a text Ollama refuses gets None instead of failing the whole batch.
+    Raises Unreachable when there is no Ollama at all."""
+    try:
+        return _embed_call(texts)
+    except urllib.error.HTTPError as exc:
+        if len(texts) > 1:  # split until the bad input is found
+            mid = len(texts) // 2
+            return embed_batch(texts[:mid]) + embed_batch(texts[mid:])
+        if len(texts[0]) > 1500:
+            return embed_batch([texts[0][:1500]])
+        log("embedding skipped for one chunk:", exc)
+        return [None]
+
+
+def embed(texts: list[str]) -> list[list[float]] | None:
+    try:
+        vecs = embed_batch(texts)
+        return None if any(v is None for v in vecs) else vecs
+    except Unreachable as exc:  # no Ollama -> keyword search only
         log("embeddings unavailable:", exc)
         return None
 
@@ -212,6 +247,7 @@ def merge_symbols(primary: list[dict], extra: list[dict]) -> list[dict]:
     return merged
 
 
+CONTAINER_KINDS = {"class", "interface", "struct", "enum", "module", "namespace", "trait", "impl"}
 SCRIPT_HOSTS = {".vue", ".svelte", ".astro", ".html", ".htm", ".php"}
 SCRIPT_TAG = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.S | re.I)
 
@@ -235,11 +271,63 @@ def script_blocks(rel: str, text: str) -> list[dict]:
     return out
 
 
+_JS = r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=(?!=)"
+CONST_RULES = {  # top-level constants/variables, by file type: config objects, tables, flags people look up by name
+    (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"): _JS,
+    (".py", ".pyi"): r"^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=(?!=)",
+    (".go",): r"^(?:const|var)\s+([A-Za-z_]\w*)",
+    (".rs",): r"^(?:pub(?:\([\w:]+\))?\s+)?(?:const|static)\s+(?:mut\s+)?([A-Za-z_]\w*)",
+    (".rb",): r"^([A-Z]\w*)\s*=(?!=)",
+    (".php",): r"^(?:const\s+([A-Za-z_]\w*)|define\(\s*['\"](\w+))",
+    (".c", ".h", ".cpp", ".hpp", ".cc", ".cxx"): r"^#define\s+([A-Za-z_]\w*)",
+    (".swift", ".kt", ".kts", ".scala", ".dart"): r"^(?:public\s+|private\s+|internal\s+)?(?:let|val|var|const|final)\s+([A-Za-z_]\w*)",
+}
+OPEN, CLOSE = "([{", ")]}"
+
+
+def _statement_end(lines: list[str], i: int, cap: int = 80) -> int:
+    """0-based last line of the statement that starts on line i (bracket balance, roughly; strings not parsed)."""
+    depth = 0
+    for j in range(i, min(len(lines), i + cap)):
+        line = re.sub(r"(['\"`]).*?\1", "", lines[j])
+        depth += sum(line.count(c) for c in OPEN) - sum(line.count(c) for c in CLOSE)
+        if depth <= 0 and not re.search(r"[=,+\-*/\\(\[{]\s*$", line.rstrip()):
+            return j
+    return i
+
+
+def top_constants(rel: str, text: str) -> list[dict]:
+    ext = Path(rel).suffix.lower()
+    rule = next((r for exts, r in CONST_RULES.items() if ext in exts), None)
+    if not rule:
+        return []
+    pat, lines, out = re.compile(rule), text.splitlines(), []
+    i = 0
+    while i < len(lines):
+        m = pat.match(lines[i])
+        if not m or lines[i].startswith(("if __name__", "    ", "\t")):
+            i += 1
+            continue
+        name = next(g for g in m.groups() if g)
+        end = _statement_end(lines, i)
+        a = lead_comment(lines, i + 1)
+        doc = " ".join(re.sub(r"^\s*(//+|#+|/\*+|\*+/?|--)\s?", "", lines[k]).strip() for k in range(a - 1, i))
+        out.append({"name": name, "qual": name, "kind": "constant", "sig": lines[i].strip()[:300],
+                    "start": i + 1, "end": end + 1, "doc": doc[:200]})
+        i = end + 1
+    return out
+
+
 def parse_symbols(rel: str, text: str) -> tuple[list[dict], str]:
     """Returns ([{name, qual, kind, sig, start, end, doc}], parser) with 1-based inclusive lines."""
     embedded = script_blocks(rel, text)
     syms, parser = _parse_symbols(rel, text)
-    return (merge_symbols(syms, embedded) if embedded else syms), parser
+    syms = merge_symbols(syms, embedded) if embedded else syms
+    consts = top_constants(rel, text)
+    if consts:  # functions defined as `const f = () => …` are already symbols: keep those, add only the rest
+        taken = {(s["name"], s["start"] + d) for s in syms for d in (-1, 0, 1)}
+        syms = merge_symbols(syms, [c for c in consts if (c["name"], c["start"]) not in taken])
+    return syms, parser
 
 
 def _parse_symbols(rel: str, text: str) -> tuple[list[dict], str]:
@@ -400,9 +488,9 @@ class Index:
         return out
 
     def _ignore_patterns(self) -> list[re.Pattern]:
-        """.cheapignore: one glob per line (e.g. templates/catalog/** or *.generated.ts)."""
+        """.luxuryignore: one glob per line (e.g. templates/catalog/** or *.generated.ts)."""
         pats = []
-        f = self.root / ".cheapignore"
+        f = self.root / ".luxuryignore"
         if f.exists():
             for line in f.read_text("utf-8", errors="replace").splitlines():
                 line = line.strip()
@@ -472,7 +560,8 @@ class Index:
     # ---------------------------------------------------------------- embeddings (background)
     def _pending(self):
         with self.lock:
-            return [(rel, i) for rel, f in self.files.items() for i, c in enumerate(f["chunks"]) if c["vec"] is None]
+            return [(rel, i) for rel, f in self.files.items() for i, c in enumerate(f["chunks"])
+                    if c["vec"] is None and not c.get("vec_skip")]
 
     def _start_embedding(self):
         if not self.embedding_ok or (self._worker and self._worker.is_alive()) or not self._pending():
@@ -491,13 +580,18 @@ class Index:
                 continue
             texts = [f"search_document: {rel}\n{c['sig'] or c['sym']}\n" + self.chunk_text(rel, c, cache)[:6000]
                      for rel, c in items]
-            vecs = embed(texts)
-            if vecs is None:
+            try:
+                vecs = embed_batch(texts)
+            except Unreachable as exc:
+                log("embeddings unavailable:", exc)
                 self.embedding_ok = False
                 return
             with self.lock:
                 for (rel, c), v in zip(items, vecs):
-                    c["vec"] = [round(x, 4) for x in norm(v)]
+                    if v is None:
+                        c["vec_skip"] = True  # refused by the model: keyword search still finds it
+                    else:
+                        c["vec"] = [round(x, 4) for x in norm(v)]
             if time.time() - last > 20:
                 self._save()
                 last = time.time()
@@ -603,17 +697,26 @@ class Index:
         n = len(rows)
         avg = sum(sum(d.values()) for _, _, d in rows) / n
         df = Counter(t for _, _, d in rows for t in set(q) if t in d)
-        bm = []
+        idf = {t: math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5)) for t in set(q)}
+        total_idf = sum(idf.values()) or 1.0
+        bm, cov = [], []
         for _, c, d in rows:
-            ln, s = sum(d.values()), 0.0
+            ln, s, covered = sum(d.values()), 0.0, 0.0
+            name = set(tokens(c["sym"]))
             for t in set(q):
                 if t in d:
-                    idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
-                    s += idf * d[t] * 2.2 / (d[t] + 1.2 * (0.25 + 0.75 * ln / avg))
-                    if t in set(tokens(c["sym"])):  # the name of the function itself matches
-                        s += idf
-            bm.append(s)
+                    s += idf[t] * d[t] * 2.2 / (d[t] + 1.2 * (0.25 + 0.75 * ln / avg))
+                    covered += idf[t]
+                    if t in name:  # the name of the function itself matches
+                        s += idf[t]
+            # chunks that contain more of the question's distinct (rare) words beat ones repeating one word
+            bm.append(s * (0.4 + 0.6 * covered / total_idf) ** 2)
+            cov.append(covered / total_idf)
         rank_bm = sorted(range(n), key=lambda i: -bm[i])
+        # adaptive fusion: when the best keyword hit already holds (nearly) all the question's rare words, trust
+        # keywords; when the question's words barely occur in the code, lean on meaning search instead
+        top_cov = cov[rank_bm[0]] if bm[rank_bm[0]] > 0 else 0.0
+        vec_w = VEC_WEIGHT * (max(0.3, 2.0 - 1.7 * top_cov) if ADAPTIVE else 1.0)
         rank_vec = []
         qv = embed([f"search_query: {query}"]) if self.embedding_ok else None
         if qv:
@@ -626,7 +729,7 @@ class Index:
                     sims = [sum(a * b for a, b in zip(rows[i][1]["vec"], qv)) for i in idx]
                 rank_vec = [idx[j] for j in sorted(range(len(idx)), key=lambda j: -sims[j])]
         score: dict[int, float] = {}
-        for rank, w in ((rank_bm[:200], 1.0), (rank_vec[:200], VEC_WEIGHT)):
+        for rank, w in ((rank_bm[:200], 1.0), (rank_vec[:200], vec_w)):
             for pos, i in enumerate(rank):
                 score[i] = score.get(i, 0) + w / (60 + pos)
         top_vec = set(rank_vec[:200])
@@ -645,7 +748,7 @@ class Index:
             langs = Counter(f["parser"].split(":")[1] for f in self.files.values() if ":" in f["parser"])
             syms = sum(len(f["symbols"]) for f in self.files.values())
         return {"root": str(self.root), "files": len(self.files), "symbols": syms, "chunks": len(chunks),
-                "embedded": sum(1 for c in chunks if c.get("vec")), "parsers": dict(parsers),
+                "embedded": sum(1 for c in chunks if c.get("vec")), "embed_skipped": sum(1 for c in chunks if c.get("vec_skip")), "parsers": dict(parsers),
                 "languages": dict(langs.most_common(15)),
                 "embedding": "on" if self.embedding_ok else "off (Ollama unreachable: keyword search only)",
                 "tree_sitter": "on" if tslp else "off (pip install tree-sitter-language-pack for 300+ languages)"}
@@ -655,7 +758,7 @@ INDEXES: dict[str, Index] = {}
 
 
 def get_index(root: str | None) -> Index:
-    r = Path(root or os.environ.get("CHEAP_CONTEXT_ROOT") or os.getcwd()).resolve()
+    r = Path(root or os.environ.get("LUXURY_CONTEXT_ROOT") or os.getcwd()).resolve()
     key = str(r).lower()
     if key not in INDEXES:
         INDEXES[key] = Index(r)
@@ -733,7 +836,7 @@ def tool_search_code(args: dict) -> str:
     out = [f"── {rel}:{s}-{e}" + (f"  [{sym}]" if sym else "") + f"\n{body}"
            for rel, s, e, sym, body in render(idx, res, query, _i(args, "max_lines", 40, 10, 150))]
     st = idx.status()
-    note = "" if st["embedded"] >= st["chunks"] else f"\n(meaning index still building: {st['embedded']}/{st['chunks']})"
+    note = "" if st["embedded"] + st["embed_skipped"] >= st["chunks"] else f"\n(meaning index still building: {st['embedded']}/{st['chunks']})"
     return "\n\n".join(out) + note
 
 
@@ -787,11 +890,29 @@ def tool_outline(args: dict) -> str:
             f = idx.files[path]
             if not f["symbols"]:
                 return f"{path}: {f['lines']} lines, no functions/classes found ({f['parser']}). Read it directly."
-            out = [f"{path} ({f['lines']} lines)"]
+            docs = args.get("docs", False) not in (False, "false", 0)
+            kinds = {s["qual"]: s["kind"] for s in f["symbols"]}
+            out, hidden = [f"{path} ({f['lines']} lines; start-end, signature)"], 0
             for s in f["symbols"]:
                 depth = s["qual"].count(".")
-                doc = f"  — {s['doc']}" if s["doc"] and args.get("docs", True) not in (False, "false") else ""
-                out.append(f"{'  ' * (depth + 1)}{s['start']}-{s['end']} {s['kind']} {label(s)}{doc}")
+                parent = kinds.get(s["qual"].rsplit(".", 1)[0], "") if depth else ""
+                if depth and parent not in CONTAINER_KINDS and s["end"] - s["start"] < 3 and not s["doc"]:
+                    hidden += 1  # tiny undocumented helpers inside a function: noise in an overview
+                    continue
+                text = re.sub(r"^(export\s+(default\s+)?)?(pub(\(\w+\))?\s+)?(function\*?|def|func|fn|fun|sub)\s+", "",
+                              label(s))
+                if not re.search(rf"\b{re.escape(s['kind'])}\b", text, re.I) and s["kind"] in CONTAINER_KINDS:
+                    text = f"{s['kind']} {text}"
+                if s["kind"] == "constant":  # NAME = start of value; keyword and trailing comment add nothing here
+                    text = re.sub(r"^(export\s+)?(const|let|var|static|final|pub)\s+", "", text)
+                    text = re.sub(r"\s+(//|#).*$", "", text)
+                cap = 50 if s["kind"] == "constant" else 100
+                text = text if len(text) <= cap else text[:cap - 1] + "…"
+                rng = f"{s['start']}" if s["end"] == s["start"] else f"{s['start']}-{s['end']}"
+                doc = f"  — {s['doc'][:80]}" if docs and s["doc"] else ""
+                out.append(f"{'  ' * (depth + 1)}{rng} {text}{doc}")
+            if hidden:
+                out.append(f"  (+{hidden} small nested helpers not shown)")
             return "\n".join(out)
         files = sorted(r for r in idx.files if r.startswith(path + "/") or not path)
     if not files:
@@ -926,7 +1047,7 @@ def main():
         try:
             if method == "initialize":
                 reply(mid, {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
-                            "capabilities": {"tools": {}}, "serverInfo": {"name": "cheap-context", "version": VERSION}})
+                            "capabilities": {"tools": {}}, "serverInfo": {"name": "luxury-context", "version": VERSION}})
             elif method == "ping":
                 reply(mid, {})
             elif method == "tools/list":

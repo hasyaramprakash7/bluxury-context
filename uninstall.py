@@ -14,23 +14,23 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles default to cp1252
 from pathlib import Path
 
-from install import CLAUDE, SETTINGS, strip_block
+from install import CLAUDE, COMPACT_ENV, NAME, SETTINGS, remove_our_hooks, strip_block
 
 
 def main(argv):
     if SETTINGS.exists():
         s = json.loads(SETTINGS.read_text("utf-8"))
-        post = s.get("hooks", {}).get("PostToolUse", [])
-        s.setdefault("hooks", {})["PostToolUse"] = [g for g in post if "trim_hook.py" not in json.dumps(g)]
-        if not s["hooks"]["PostToolUse"]:
-            del s["hooks"]["PostToolUse"]
-        if not s["hooks"]:
-            del s["hooks"]
+        remove_our_hooks(s)
+        if "env" in s:
+            s["env"].pop(COMPACT_ENV, None)
+            if not s["env"]:
+                del s["env"]
         SETTINGS.write_text(json.dumps(s, indent=2), "utf-8")
-        print(" ✓ trimmer hook removed")
+        print(" ✓ trimmer and handoff hooks removed, auto-compact back to Claude's default")
     if shutil.which("claude"):
-        subprocess.run([shutil.which("claude"), "mcp", "remove", "--scope", "user", "cheap-context"], capture_output=True)
-        print(" ✓ search_code MCP server removed")
+        for name in (NAME, "cheap-context"):
+            subprocess.run([shutil.which("claude"), "mcp", "remove", "--scope", "user", name], capture_output=True)
+        print(" ✓ MCP server removed")
     shutil.rmtree(CLAUDE / "skills" / "handoff", ignore_errors=True)
     print(" ✓ /handoff skill removed")
     md = CLAUDE / "CLAUDE.md"
@@ -39,7 +39,7 @@ def main(argv):
         print(" ✓ token-saving block removed from ~/.claude/CLAUDE.md")
     if "--index" in argv:
         import os
-        shutil.rmtree(Path(os.environ.get("LOCALAPPDATA", Path.home())) / "cheap-context", ignore_errors=True)
+        shutil.rmtree(Path(os.environ.get("LUXURY_CONTEXT_HOME") or Path.home() / ".luxury-context"), ignore_errors=True)
         print(" ✓ search indexes and logs deleted")
     print("Done. Start a new Claude Code session for it to take effect.")
 
