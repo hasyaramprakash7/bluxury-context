@@ -326,6 +326,25 @@ class Hooks(unittest.TestCase):
         self.assertIn("Build the invoice module", new)
         self.assertEqual(self.ev(hook_event_name="SessionStart", source="resume"), "")
 
+    def test_earlier_chats_listed_and_other_project_saved(self):
+        self.ev(hook_event_name="SessionEnd")
+        other = self.dir / "otherproj"
+        (other / ".git").mkdir(parents=True)
+        recs = [{"type": "user", "message": {"role": "user", "content": "Work on the other project"}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "1", "name": "Edit", "input": {"file_path": str(other / "lib.py")}}]}}]
+        t2 = self.dir / "t2.jsonl"
+        t2.write_text("\n".join(json.dumps(r) for r in recs), "utf-8")
+        run_hook("handoff_hook.py", {"session_id": "s2", "cwd": self.cwd, "transcript_path": str(t2),
+                                     "hook_event_name": "SessionEnd"})
+        new = json.loads(self.ev(hook_event_name="SessionStart", source="startup", session_id="s3"))
+        ctx = new["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Work on the other project", ctx.split("## Earlier chats")[0])  # newest in full
+        self.assertIn("Build the invoice module", ctx.split("## Earlier chats")[1])  # older one listed
+        there = json.loads(run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
+                                                        "session_id": "s4", "cwd": str(other)}))
+        self.assertIn("Work on the other project", there["hookSpecificOutput"]["additionalContext"])
+
     def test_session_end_saves(self):
         self.ev(hook_event_name="SessionEnd", reason="exit")
         new = json.loads(self.ev(hook_event_name="SessionStart", source="startup"))["hookSpecificOutput"]["additionalContext"]

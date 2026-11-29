@@ -161,6 +161,61 @@ def save(folder: Path, text: str, event: str, session: str):
         old.unlink(missing_ok=True)
 
 
+def project_root(p: str) -> Path | None:
+    """The git root (or else the top folder) a changed file belongs to."""
+    try:
+        d = Path(p).resolve().parent
+    except OSError:
+        return None
+    for cand in [d, *d.parents]:
+        if (cand / ".git").exists():
+            return cand
+    return d
+
+
+def other_projects(f: dict) -> list[Path]:
+    """Projects outside the session's folder where this session changed files (work done 'from' another folder)."""
+    here = Path(f["cwd"]).resolve()
+    roots = {}
+    for p, n in f["files"].items():
+        r = project_root(p)
+        if r is None or r == here or here in r.parents or r in here.parents:
+            continue
+        roots[r] = roots.get(r, 0) + n
+    return [r for r, _ in sorted(roots.items(), key=lambda x: -x[1])[:3]]
+
+
+def save_all(f: dict, text: str, event: str, session: str):
+    save(folder_dir(f["cwd"]), text, event, session)
+    for r in other_projects(f):  # a new chat opened in that project folder finds this work too
+        save(folder_dir(str(r)), text, event, session)
+
+
+def recent_sessions(folder: Path, skip_session: str = "") -> list[tuple[float, Path, str]]:
+    """Newest handoff per earlier session in this folder: [(mtime, file, session id)], newest first."""
+    hist = folder / "history"
+    if not hist.exists():
+        return []
+    best: dict[str, tuple[float, Path]] = {}
+    for p in hist.glob("*.md"):
+        sid = p.stem.rsplit("-", 1)[-1]
+        mt = p.stat().st_mtime
+        if sid != skip_session[:8] and (sid not in best or mt > best[sid][0]):
+            best[sid] = (mt, p)
+    out = [(mt, p, sid) for sid, (mt, p) in best.items() if time.time() - mt < MAX_DAYS * 86400]
+    return sorted(out, reverse=True)
+
+
+def one_line(p: Path) -> str:
+    """'date — first request — main files' for the list of earlier chats."""
+    text = p.read_text("utf-8", errors="replace")
+    first = re.search(r"^- First: (.*)$", text, re.M)
+    files = re.findall(r"^- (.+?) \(\d+×\)$", text, re.M)[:3]
+    when = time.strftime("%d %b %H:%M", time.localtime(p.stat().st_mtime))
+    return f"- {when}: {clip(first.group(1), 160) if first else '(no request recorded)'}" + \
+        (f" — files: {', '.join(Path(x).name for x in files)}" if files else "") + f"  [{p}]"
+
+
 def context(text: str) -> None:
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
 
@@ -185,15 +240,15 @@ def main():
         f = facts(transcript, cwd)
         folder.mkdir(parents=True, exist_ok=True)
         pending.write_text(json.dumps(f), "utf-8")
-        save(folder, render(f), "precompact", session)  # a usable handoff even if the compact fails
+        save_all(f, render(f), "precompact", session)  # a usable handoff even if the compact fails
     elif event == "PostCompact":
         f = json.loads(pending.read_text("utf-8")) if pending.exists() else facts(transcript, cwd)
-        save(folder, render(f, data.get("compact_summary") or ""), "compact", session)
+        save_all(f, render(f, data.get("compact_summary") or ""), "compact", session)
     elif event == "SessionEnd":
         f = facts(transcript, cwd)  # includes this session's latest compact summary, if any
         pending.unlink(missing_ok=True)
         if f["asks"] or f["files"]:
-            save(folder, render(f), "end", session)
+            save_all(f, render(f), "end", session)
     elif event == "SessionStart":
         source = data.get("source", "")
         if source == "compact":
@@ -205,12 +260,20 @@ def main():
                         "the summary above; trust them for exact file names, commits and the task list.\n\n"
                         + render(f))
         elif source in ("startup", "clear"):
-            latest = folder / "latest.md"
-            if latest.exists() and time.time() - latest.stat().st_mtime < MAX_DAYS * 86400:
-                context("Handoff from the previous Claude Code session in this folder, saved automatically "
-                        "(luxury-context). If the user's request continues that work, carry on from it without asking "
-                        "them to repeat anything; if it is a new task, ignore it.\n\n"
-                        + clip(latest.read_text("utf-8"), 9000))
+            recent = recent_sessions(folder)
+            if not recent:
+                return
+            _, newest, _ = recent[0]
+            text = ("Handoff from the previous Claude Code session in this folder, saved automatically "
+                    "(luxury-context). If the user's request continues that work, carry on from it without asking "
+                    "them to repeat anything; if it is a new task, ignore it.\n\n"
+                    + clip(newest.read_text("utf-8", errors="replace"), 7000))
+            if len(recent) > 1:
+                text += ("\n\n## Earlier chats in this folder (newest first)\n"
+                         "If the user means one of these (\"the project we did before\" may be any of them), Read its "
+                         "file before answering; if it is unclear which one, list them and ask.\n"
+                         + "\n".join(one_line(p) for _, p, _ in recent[1:5]))
+            context(text)
 
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ Then start a **new** Claude Code session. Re-running the installer is safe (it a
 Options: `install.py --compact-at 75` (or `0` for Claude's default), `--project "<folder>"` (starter `CLAUDE.md`),
 `--index "<folder>"` (pre-build an index). `uninstall.py` removes everything (`--index` also deletes the data folder).
 
-Check it works: `.venv/Scripts/python -m unittest discover -s tests -v` (20 tests: every tool over real MCP stdio,
+Check it works: `.venv/Scripts/python -m unittest discover -s tests -v` (21 tests: every tool over real MCP stdio,
 references through imports/aliases/re-exports, rename, call graph, the handoff cycle, the trimmer). The same tests run on GitHub for Windows, macOS and Linux.
 
 Switches: `LUXURY_CONTEXT_HANDOFF=0` (handoff off), `LUXURY_CONTEXT_HANDOFF_DAYS` (how old a handoff may be and still
@@ -100,7 +100,7 @@ long chat ──► context 80% full ──► PreCompact hook: facts saved from
 close the chat ──► SessionEnd hook: handoff saved
 new chat in the same folder ──► SessionStart(startup): Claude gets the latest handoff and can continue
 ```
-Handoffs are kept per folder in `~/.luxury-context/handoffs/<hash>/` (`latest.md` + the newest 30 in `history/`).
+Handoffs are kept per folder in `~/.luxury-context/handoffs/<hash>/` (`latest.md` + the newest 30 in `history/`). A new chat gets the newest one in full plus a one-line list of the other recent chats in that folder, so "the project we did before" can be any of them. Work done on another project from this folder (files changed elsewhere) is also saved under that project's folder.
 Claude Code can't open a new chat window by itself; the compact continues in the same window, which gives the same
 result.
 
