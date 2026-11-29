@@ -1,86 +1,83 @@
-# Luxury Context — the token saver for Claude Code
+# Luxury Context
 
-Puts **less** into Claude's context on every turn, without making Claude less accurate.
-It doesn't change how usage is counted. It makes each turn smaller, and it makes long chats continue cheaply.
-Free, offline, runs on your own machine.
+**The token saver for Claude Code.** Claude reads only the code it needs, understands how your project fits
+together, and long chats continue without losing the thread.
 
-| Piece | What it does | How it connects |
-|---|---|---|
-| **Code tools** (`server.py`, MCP) | A syntax-tree map of your project: Claude asks for one function, a file outline or a ranked project map instead of reading whole files | MCP server `luxury-context`, user scope |
-| **Automatic handoff** (`handoff_hook.py`) | Before every compact (auto or `/compact`) and when a chat ends, the hard facts of the chat are saved: your requests, the task list, files changed, commits, open errors, plus Claude's compact summary. After a compact and in every new chat in the same folder, Claude gets them back, so nothing has to be repeated | Hooks: PreCompact, PostCompact, SessionStart, SessionEnd |
-| **Earlier auto-compact** | Compacts at 80% full instead of near 100%, so long chats stop re-reading a huge history on every turn | `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in `~/.claude/settings.json` (`--compact-at N` to change) |
-| **Output trimmer** (`trim_hook.py`) | Bash/PowerShell output between 6,000 and ~30,000 characters is cut to the first and last lines plus every error/warning line. The full output is saved to a log file | PostToolUse hook (commands are never changed) |
-| `/handoff` **skill** | A hand-written `HANDOFF.md` when you want one | `~/.claude/skills/handoff/` |
-| **Memory block** | Short token-saving rules in `~/.claude/CLAUDE.md` | Read at session start |
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Tests](https://github.com/hasyaramprakash7/luxury-context/actions/workflows/test.yml/badge.svg)](https://github.com/hasyaramprakash7/luxury-context/actions/workflows/test.yml)
+![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-d97757)
+![Windows · macOS · Linux](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-supported-blue)
 
-## The MCP tools
+```
+/plugin install luxury-context --marketplace hasyaramprakash7/luxury-context
+```
 
-| Tool | Use it for |
+Free and open source (MIT). Runs entirely on your own machine: no account, no API key, no code sent anywhere.
+
+## At a glance
+
+| | |
 |---|---|
-| `repo_map` | Ranked overview of the project (most-used code first, PageRank over who-uses-what) within a token budget; `focus` ranks around a topic |
-| `outline` | Every class, function, method and top-level constant of a file, with line ranges and signatures (no bodies). For a folder: one line per file |
-| `find_symbol` | The exact code of a function, class, method or constant by name (`Class.method` works) |
-| `find_references` | Every **real** use of one definition: follows imports, aliases (`import {a as b}`), re-exports (`index.ts`), namespace imports (`U.format`), `self`/`this`, and simple types (`x = Foo()`, `-> Foo`). Skips comments, strings, object keys and other things that share the name. `engine="lsp"` asks a language server instead |
-| `call_graph` | What a function calls (each resolved to `file:line`) and who calls it, up to 3 levels |
-| `rename_symbol` | Rename a definition and its real uses across files. Preview first, `apply=true` writes; refuses changes that break syntax |
-| `replace_symbol` / `insert_code` | Rewrite a whole function/class, or add code next to one, without reading the file first (syntax-checked) |
-| `search_code` | Plain-English search: keywords (BM25) + local embeddings (Ollama `nomic-embed-text`) |
-| `index_status` | Files, symbols, chunks, embedding progress |
+| **78% fewer tokens** per code question | one function instead of the whole file (1,656 vs 7,695 tokens) |
+| **76 of 80** "who uses this?" answers exactly right | Serena: 51 of 80, plain text search: 52 of 80 (answer key: real language servers) |
+| **2–5× faster** lookups than Serena | 28–127 ms per lookup, starts in under 1 second |
+| **83% smaller** long command output | every error and warning line kept |
+| **Nothing lost at a compact** | requests, task list, files, commits and errors saved automatically and given back |
 
-`outline` also has `names_only=true` (just names grouped by class: the smallest overview).
+## Why it's useful
 
-### How it understands code (`semantic.py`)
+Every message you send makes Claude re-read the whole conversation so far. What fills it up fastest is code:
+whole files read to find one function, long test and build logs, and the same explanations repeated after a
+compact or in a new chat. That's where your usage limit goes.
 
-The syntax tree of every file gives each identifier a role (definition, import, call, type, use, object key), never
-counting comments or strings. Imports are read per language (Python, JS/TS, Go, Java/Kotlin/Scala, Rust) and resolved
-to project files, so a name is linked to the definition it really means. Every reference gets a confidence:
-**exact** (proved through definitions and imports), **likely** (only one definition in the project fits), or
-**possible** (hidden unless you ask). Optional exact mode: with pyright, typescript-language-server, gopls,
-rust-analyzer, clangd … on PATH (or `LUXURY_CONTEXT_LSP_PYTHON` / `LUXURY_CONTEXT_LSP_TS` …), `engine="lsp"` uses
-the language server, kept running between calls.
+Luxury Context cuts all three:
 
-The index updates itself when files change; only changed files are re-parsed. Add a `.luxuryignore` file (one glob
-per line) to skip generated folders. Data lives in `~/.luxury-context` (set `LUXURY_CONTEXT_HOME` to move it), never
-inside your project.
+1. **Code tools that understand your project.** Instead of reading a 900-line file, Claude asks for the one
+   function it needs, an outline of the file, or a map of the project. It can see who really calls a function
+   (following imports, not just matching words), trace a flow through several files, and rename or rewrite a
+   function by name, without reading the file first.
+2. **Automatic handoff.** Before every compact and when a chat ends, the hard facts of the chat are saved: what
+   you asked for, the task list, files changed, commits, open errors. After the compact, and in your next chat
+   in the same folder, Claude gets them back. No "where were we?", no re-explaining.
+3. **Trimmed command output.** Long, repetitive output (logs, test runs, builds) is cut to its start, its end and
+   every error and warning line. The full output is saved to a file in case Claude needs it.
 
-## Languages
-
-Parsing uses [tree-sitter](https://tree-sitter.github.io/) through `tree-sitter-language-pack` (300+ grammars,
-downloaded on first use), plus a general syntax-tree walk that catches definitions the pack misses.
-
-- **Tested, found by name:** Python, JavaScript, TypeScript, React JSX/TSX, Next.js (pages, app router, API routes),
-  Angular, Vue and Svelte (the `<script>` part), Go, Rust, Java, Kotlin, C#, C++, PHP, Ruby, Swift, Scala, Lua,
-  Elixir, Dart (method range covers only the signature).
-- **Top-level constants** (config objects, tables, flags): JS/TS, Python, Go, Rust, Ruby, PHP, C/C++ `#define`,
-  Swift/Kotlin/Scala/Dart.
-- **Indexed for search, no symbols:** SQL, HTML, CSS, JSON, YAML, Markdown, and any language without a grammar.
-- **Not understood:** framework runtime wiring (which URL calls which view, dependency injection).
+You don't change how you work. You talk to Claude as usual; it picks these tools by itself.
 
 ## Install
 
-Needs Python 3.10+ on your PATH (`python3`, `python` or `py`). Ollama with `nomic-embed-text` is optional; without
-it, search is keyword-only.
+You need Claude Code and Python 3.10 or newer (`python3`, `python` or `py` on your PATH).
 
-### Option A: Claude Code plugin (one line, every system)
+### Option A: plugin (recommended)
 
 Inside Claude Code:
 ```
-/plugin install luxury-context --marketplace hasyaramprakash7/mcp
+/plugin install luxury-context --marketplace hasyaramprakash7/luxury-context
 ```
-(older Claude Code: `/plugin marketplace add hasyaramprakash7/mcp`, then `/plugin install luxury-context@luxury-context`)
+On Claude Code older than 2.1.275, use two steps instead:
+```
+/plugin marketplace add hasyaramprakash7/luxury-context
+/plugin install luxury-context@luxury-context
+```
+The first session sets up a private Python environment for the plugin (10–60 seconds, once, never touching your
+system Python). If the code tools show as not connected in that very first session, run `/mcp` and reconnect, or
+start a new session.
 
-That's all. The first session builds a private Python environment for it in the plugin's data folder (about 10–60
-seconds, once); if the code tools show as not connected in that very first session, run `/mcp` → reconnect or start
-a new session. You get the code tools, the automatic handoff, the output trimmer and `/luxury-context:handoff`.
-Uninstall with `/plugin uninstall luxury-context`. Hooks run through Git Bash on Windows (which Claude Code uses).
+Optional: make long chats compact a little earlier (at 80% instead of near 100%), which keeps every message
+smaller. A plugin can't change this setting for you; add it to `~/.claude/settings.json`:
+```json
+"env": { "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "80" }
+```
 
-Optional, earlier auto-compact (a plugin can't change this setting for you): add
-`"env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "80"}` to `~/.claude/settings.json`.
+### Option B: installer script
 
-### Option B: installer script (also adds the auto-compact setting and the `CLAUDE.md` rules)
+This also sets the earlier auto-compact and adds short token-saving rules to `~/.claude/CLAUDE.md`. Use A **or**
+B, not both (both would run every hook twice).
 
-Use A **or** B, not both (both would run every hook twice).
-
+```
+git clone https://github.com/hasyaramprakash7/luxury-context
+cd luxury-context
+```
 Windows:
 ```
 py -3.11 -m venv .venv
@@ -93,145 +90,211 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 python3 install.py
 ```
-Then start a **new** Claude Code session. Re-running the installer is safe (it also upgrades an older
-`cheap-context` install and moves its indexes).
+Then start a new Claude Code session. Options: `--compact-at 75` (or `0` for Claude's default),
+`--project "<folder>"` (adds a starter `CLAUDE.md`), `--index "<folder>"` (builds the index ahead of time).
+Re-running is safe. `uninstall.py` removes everything (`--index` also deletes the saved indexes).
 
-Options: `install.py --compact-at 75` (or `0` for Claude's default), `--project "<folder>"` (starter `CLAUDE.md`),
-`--index "<folder>"` (pre-build an index). `uninstall.py` removes everything (`--index` also deletes the data folder).
+### Optional extras
 
-Check it works: `.venv/Scripts/python -m unittest discover -s tests -v` (21 tests: every tool over real MCP stdio,
-references through imports/aliases/re-exports, rename, call graph, the handoff cycle, the trimmer). The same tests run on GitHub for Windows, macOS and Linux.
+- **Meaning search:** install [Ollama](https://ollama.com) and run `ollama pull nomic-embed-text`. Without it,
+  plain-English search uses keywords only.
+- **Exact type-checker mode:** with pyright, typescript-language-server, gopls, rust-analyzer or clangd installed,
+  `find_references` can ask them directly (`engine="lsp"`).
 
-Switches: `LUXURY_CONTEXT_HANDOFF=0` (handoff off), `LUXURY_CONTEXT_HANDOFF_DAYS` (how old a handoff may be and still
-be offered to a new chat, default 3), `LUXURY_CONTEXT_TRIM=0` (trimmer off), `# full` at the end of a command (that
-command untrimmed), `LUXURY_CONTEXT_OLLAMA`, `LUXURY_CONTEXT_EMBED_MODEL`, `LUXURY_CONTEXT_VEC_WEIGHT`.
+## How to use it
 
-## How the automatic handoff works
+Just ask Claude. Some examples of what happens behind the scenes:
 
-```
-long chat ──► context 80% full ──► PreCompact hook: facts saved from the chat record (no model, no tokens)
-                                    │
-                                    ▼
-                              Claude Code compacts ──► PostCompact hook: Claude's summary saved next to the facts
-                                    │
-                                    ▼
-                              SessionStart(compact): Claude gets the facts back
-                                    (exact files, commits, task list — things summaries blur)
+| You say | Claude uses | Instead of |
+|---|---|---|
+| "How is this project organised?" | `repo_map`: the most connected files and their functions, in about 1,500 tokens | opening file after file |
+| "Fix the bug in `checkout`" | `find_symbol checkout`: just that function | reading the whole file |
+| "Where do we send the reminder email?" | `search_code`: plain-English search over whole functions | Grep, then reading every hit |
+| "What breaks if I change `apply_discount`?" | `find_references`: every real use, through imports and aliases | a text search full of false hits |
+| "Walk me through what happens on checkout" | `call_graph checkout`: what it calls and who calls it, with `file:line` | opening each file in the chain |
+| "Rename `format` to `formatValue` everywhere" | `rename_symbol`: preview, then apply | editing file by file |
+| "Rewrite `send_reminder` to retry 3 times" | `replace_symbol`: the new function only, syntax-checked | Read + Edit of the file |
+| Running a long build or test | the trimmer keeps the start, the end and every error line | thousands of lines of log |
+| Coming back the next day | the handoff: requests, tasks, files, commits | explaining everything again |
 
-close the chat ──► SessionEnd hook: handoff saved
-new chat in the same folder ──► SessionStart(startup): Claude gets the latest handoff and can continue
-```
-Handoffs are kept per folder in `~/.luxury-context/handoffs/<hash>/` (`latest.md` + the newest 30 in `history/`). A new chat gets the newest one in full plus a one-line list of the other recent chats in that folder, so "the project we did before" can be any of them. Work done on another project from this folder (files changed elsewhere) is also saved under that project's folder.
-Claude Code can't open a new chat window by itself; the compact continues in the same window, which gives the same
-result.
+Also available: `/luxury-context:handoff` writes a hand-written `HANDOFF.md` with decisions and gotchas, for when
+you want more than the automatic one.
 
-## Measured results (30 Nov 2026, Windows 11)
+Tips:
+- Start a **new chat for each new task**. The handoff carries the important facts over, and a short chat costs
+  much less per message than a long one.
+- Add `# full` at the end of a command when you really need its complete output.
+- Add a `.luxuryignore` file (one pattern per line, like `.gitignore`) to skip generated folders.
 
-Two real projects: a Python + React app (1,174 files, 116 of them code) and a JavaScript Cloudflare Worker (78 files).
-Tokens = characters / 4. Everything here can be re-run on your own code with `bench.py`, `bench_vs.py` and `bench_refs.py`.
+## The tools
 
-### Head-to-head with Serena 2.1.0
+| Tool | What it does |
+|---|---|
+| `repo_map` | Ranked map of the project (most-used code first) within a token budget; `focus` ranks around a topic |
+| `outline` | Every class, function, method and top-level constant of a file with line ranges and signatures, no bodies. `names_only=true` for the smallest version; a folder gives one line per file |
+| `find_symbol` | The exact code of a function, class, method or constant by name (`Class.method` works) |
+| `find_references` | Every **real** use of one definition: follows imports, aliases, re-exports, namespace imports, `self`/`this` and simple types. Skips comments, strings, object keys and unrelated things that share the name |
+| `call_graph` | What a function calls (each resolved to `file:line`) and who calls it, up to 3 levels deep |
+| `rename_symbol` | Rename a definition and its real uses across files. Preview first; `apply=true` writes |
+| `replace_symbol` | Rewrite a whole function/class by name. Refuses a change that would break the file's syntax |
+| `insert_code` | Add code right before or after a function/class |
+| `search_code` | Plain-English search: keywords (BM25) plus local meaning search (Ollama) |
+| `index_status` | What is indexed, which languages and parsers |
 
-Both servers were called over real MCP stdio, the way Claude Code calls them, with default settings, on the same
-copies of the projects and the same 80 functions (40 per project). Serena used its language servers (pyright and
-typescript-language-server), with both languages enabled and the same files visible.
+The index updates itself when files change, and only changed files are parsed again. It is stored in
+`~/.luxury-context` (or `$LUXURY_CONTEXT_HOME`), never inside your project.
 
-#### Who uses this function? (`bench_refs.py`, v4)
+## Benchmarks
 
-Scored against an **answer key from real language servers** (pyright for Python, typescript-language-server for
-JS/TS) with every file that mentions the name opened. 80 functions and methods, 292 real references. "Perfect" =
-exactly the key, nothing missing, nothing extra.
+Measured on 30 Nov 2026 (Windows 11) on two real projects: a Python + React app (1,174 files, 116 of them code)
+and a JavaScript Cloudflare Worker (78 files). Tokens = characters / 4. Every benchmark is in this repo and can be
+re-run on your own code: `bench.py`, `bench_vs.py`, `bench_refs.py`.
 
-| | Correct places | Places found | Perfect answers | Time per call |
+### 1. Tokens per code question (`bench.py`)
+
+The answer sits in a known function; "found" means the returned code contains it. Baseline: Claude reading the
+whole file that holds it.
+
+| Test | Reading the file | **Luxury Context** |
+|---|---|---|
+| 60 automatic questions (from the code's own comments, name removed): found | — | **100%** |
+| tokens per question | 7,695 | **1,656 (78% fewer)** |
+| 12 hand-written plain-English questions: found | — | **67%** (keywords only: 50%) |
+| tokens per question | 6,277 | **1,508 (76% fewer)** |
+| `find_symbol` by exact name: found | — | **98%** |
+
+Version history of the same test: automatic questions found 83% (v1) → 90% (v2) → 100% (v3+); hand-written
+58% → 58% → 67%.
+
+### 2. "Who uses this function?" vs Serena (`bench_refs.py`)
+
+The answer key comes from **real language servers** (pyright for Python, typescript-language-server for
+JavaScript/TypeScript), with every file that mentions the name opened. 80 functions and methods, 292 real uses.
+"Perfect" means exactly the key: nothing missing, nothing extra.
+
+| | Correct places | Places found | **Perfect answers** | Time per call |
 |---|---|---|---|---|
-| luxury-context v3 (text match) | 15–79% | 99–100% | 52/80 | 3–10 ms |
-| **luxury-context v4 (syntax + imports)** | **99–100%** | **94–100%** | **76/80** | 49–170 ms |
+| Plain text search (Luxury Context v3) | 15–79% | 99–100% | 52/80 | 3–10 ms |
+| **Luxury Context v4** | **99–100%** | **94–100%** | **76/80** | 49–170 ms |
 | Serena 2.1.0 (language servers) | 100% | 20–88% | 51/80 | 225–354 ms |
 
-Per project: Worker (JS) v4 40/40 perfect, Serena 14/40; app (Python + React) v4 36/40, Serena 37/40.
+By project: JavaScript Worker, Luxury Context 40/40 perfect and Serena 14/40; Python app, Luxury Context 36/40
+and Serena 37/40.
 
-Honest reading:
-- **On the Python app, Serena is still slightly more exact** (37 vs 36 perfect; it never reports a wrong place).
-  It has a real type checker; ours infers simple types only (`x = Foo()`, `-> Foo`, `self.x = Foo()`). Our misses
-  there: methods called on objects whose type only a type checker knows (a method name defined in two classes,
-  called on a value returned through a library), and very common method names (`.wait()`, `.start()`) on objects of unknown type,
-  which we deliberately don't guess.
-- **On the JavaScript Worker, Serena found only 1 in 5 uses.** That project has no `jsconfig.json`, and Serena's
-  TypeScript server then searches the open file only. Ours reads the imports itself, so it doesn't need one.
-- `find_references(engine="lsp")` gives you the language server's exact answer too, whenever one is installed.
+### 3. Everyday lookups vs Serena (`bench_vs.py`)
 
-#### Everything else (`bench_vs.py`)
+Both called over MCP the way Claude Code calls them, default settings, the same 80 functions.
 
-| | luxury-context v4 | Serena |
+| | **Luxury Context** | Serena 2.1.0 |
 |---|---|---|
-| **Find a function by name**: found | **80/80 (100%)** | **80/80 (100%)** |
+| Find a function by name: found | **80/80** | **80/80** |
 | tokens per answer (Worker / app) | **109 / 377** | 154 / 440 |
 | time per call (Worker / app) | **28 / 127 ms** | 135 / 242 ms |
-| **File overview**: target listed | **79/80 (99%)** | 74/80 (93%) |
-| tokens, detailed overview with line numbers (Worker / app) | 521 / 248 | — |
-| tokens, names-only overview (Worker / app) | 304 / **93** | **250 / 92** |
-| **Who uses it**: tokens / time per call (Worker / app) | 129 / 109 tokens, **74 / 190 ms** | 67 / 288 tokens, 481 / 771 ms |
+| File overview: function listed | **79/80** | 74/80 |
+| names-only overview, tokens (Worker / app) | 304 / **93** | **250 / 92** |
+| "Who uses it", time per call (Worker / app) | **74 / 190 ms** | 481 / 771 ms |
 | Start-up (Worker / app) | **0.3 / 0.9 s** | 2.9 / 5.1 s |
-| Call graph (calls + callers, resolved) | ✅ `call_graph` | ❌ (references only) |
-| Rename / replace / insert by symbol | ✅ (syntax-checked) | ✅ |
-| Plain-English search | ✅ `search_code` | ❌ none (regex only) |
-| Project map | ✅ `repo_map` | ❌ |
-| Setup | pip install, no language servers | one language server per language (Node, uv, pyright …) |
+| Call graph | ✅ | ❌ |
+| Rename / replace / insert by name | ✅ | ✅ |
+| Plain-English search | ✅ | ❌ (regex only) |
+| Project map | ✅ | ❌ |
+| Automatic handoff, output trimming | ✅ | ❌ |
+| Setup | one install, no language servers | a language server per language |
 
-Honest reading:
-- **Lookups by name are a tie on accuracy.** luxury-context is 15–30% cheaper per answer and 2–5× faster.
-- **Overviews:** the new `names_only=true` overview is as small as Serena's on the app (93 vs 92 tokens) and 20%
-  bigger on the Worker (it also lists functions nested inside functions). The default overview adds line ranges
-  and parameters, so Claude can Read the exact lines next without another lookup.
-- During setup, Serena needed `uv`, a working uv-managed Python and network access for its language servers. On this
-  machine that took several fixes behind an HTTPS-inspecting antivirus. luxury-context needs one `pip install`.
-
-### Search and token savings (`bench.py`)
-
-The answer sits in a known function. "Found" means the returned chunks contain it. Baseline: reading the whole file
-that holds it.
-
-| Test | v1 | v2 | **v3 (this version)** |
-|---|---|---|---|
-| 60 auto questions (function comments, name removed): found | 83% | 90% | **100%** |
-| `find_symbol` by exact name: found | — | 97% | **98%** |
-| tokens per auto question (whole file: 7,695) | 3,155 | 1,175 | 1,656 (**78% fewer**) |
-| 12 hand-written plain-English questions: found | 58% | 58% | **67%** (keyword-only 50%) |
-| tokens per hand-written question (whole file: 6,277) | 2,697 | 1,308 | 1,508 (**76% fewer**) |
-
-What changed in v3: word endings now match consistently ("applied" = "apply"); chunks holding more of the question's
-rare words rank higher; adaptive fusion trusts keywords when they clearly match and meaning search when they don't;
-the meaning-search weight was chosen from a stable range (0.25–0.5 all score the same), not a lucky single point; and
-one bad chunk no longer switches meaning search off for a whole project.
-
-Honest reading:
-- v3 returns about 40% more tokens per answer than v2, because it prefers fuller chunks. It never misses on the auto
-  set, though. v2 missed 1 in 10, and each miss sends Claude back to reading the file (about 7,700 tokens). Counting
-  misses, v3 costs less per question (about 1,660 against about 1,950).
-- Vague hand-written questions still miss 1 in 3. Then Claude falls back to Grep and Read, so that search was extra
-  cost. Use `find_symbol` or `outline` whenever the name or file is known; they are exact.
-- The 12 hand-written questions are a small set, so take the 67% as a rough figure.
-
-### Output trimmer on real commands
+### 4. Command output (`trim_hook.py`, real commands)
 
 | Command | Result |
 |---|---|
-| repetitive log, 700 lines | 21,026 → 3,546 chars (**83% fewer**), all 8 error lines kept |
-| `pytest -q` (with failures) | 6,545 → 5,316 chars (19% fewer), all 22 error lines kept |
-| `pytest -v` / `npm run build` | 11–17% fewer |
-| short output (< 6,000 chars) | unchanged |
-| huge output (30,000+ chars) | left to Claude Code, which already saves it to a file |
+| repetitive log, 700 lines | 21,026 → 3,546 characters (**83% fewer**), all 8 error lines kept |
+| `pytest -q` with failures | 6,545 → 5,316 characters (19% fewer), all 22 error lines kept |
+| `pytest -v`, `npm run build` | 11–17% fewer |
+| short output (under 6,000 characters) | unchanged |
 
-### Automatic handoff
+### 5. Automatic handoff
 
-Tested with real Claude Code hook calls: `SessionEnd` saved a handoff, and a brand-new chat in the same folder
-received it as context at start-up. The compact cycle (PreCompact → PostCompact → SessionStart) is covered by the
-test suite, using the exact hook inputs Claude Code sends. Saving costs no tokens; it reads the chat record. A new chat
-receives about 500–2,500 tokens of handoff, against re-explaining the task by hand.
+Tested in real Claude Code sessions: a manual `/compact` ran the PreCompact and PostCompact hooks successfully,
+a closed chat saved its handoff, and a brand-new chat in the same folder received it at start-up. The full compact
+cycle is also covered by the automated tests. Saving costs no tokens (it reads the chat record, no AI involved).
+A new chat receives about 500–2,500 tokens of handoff instead of you re-explaining the task.
 
-**Not measured yet:** the effect on a full week of usage. `usage_report.py "<session .jsonl>"` measures where a
-session's usage went, so you can compare before and after on your own sessions.
+### What the numbers don't show (honest limits)
+
+- **Python with complex types:** Serena has a full type checker and is slightly more exact there (37 vs 36 of 40).
+  Luxury Context works out simple types (`x = Foo()`, `-> Foo`, `self.x = Foo()`) but not values returned through
+  libraries, and it deliberately doesn't guess very common method names (`.wait()`, `.start()`) on objects of
+  unknown type. Use `engine="lsp"` when you need the type checker's answer.
+- **Why Serena scored low on the Worker:** that project has no `jsconfig.json`, so Serena's TypeScript server only
+  searched the open file. Luxury Context reads the imports itself and doesn't need one.
+- **Vague plain-English questions** still miss about 1 in 3; Claude then falls back to its normal search. Exact
+  names (`find_symbol`, `outline`) are always exact.
+- **Framework wiring** (which URL calls which view, dependency injection) isn't understood.
+- **Not measured yet:** savings over a whole week of real use. `usage_report.py "<session .jsonl>"` shows where a
+  session's usage went, so you can compare before and after on your own sessions.
+
+## How it works
+
+**Understanding code.** Every file is parsed with [tree-sitter](https://tree-sitter.github.io/) (300+ languages).
+Each name in the code gets a role (definition, import, call, type, use, object key); comments and strings never
+count. Imports are read per language (Python, JavaScript/TypeScript, Go, Java/Kotlin/Scala, Rust) and linked to
+your project's files, so each use points to the definition it really means. Every reference is marked **exact**
+(proved through definitions and imports), **likely** (only one definition fits) or **possible** (hidden unless
+asked for). Search ranks whole functions with keyword scoring (BM25) plus local meaning search, and the project map
+ranks files by how much the rest of the code uses them (PageRank).
+
+**The handoff:**
+```
+long chat ──► context 80% full ──► PreCompact: facts saved from the chat record (no AI, no tokens)
+                                    │
+                                    ▼
+                              Claude Code compacts ──► PostCompact: Claude's summary saved next to the facts
+                                    │
+                                    ▼
+                              SessionStart: Claude gets the facts back
+                                    (exact files, commits, task list: what summaries blur)
+
+chat closed ──► SessionEnd: handoff saved
+new chat ──► SessionStart: the newest handoff in full, plus a list of the other recent chats in that folder
+```
+Handoffs are kept per folder in `~/.luxury-context/handoffs/`. Work done on another project from this folder is
+saved under that project too. Claude Code can't open a new chat window by itself, so after a compact the chat
+simply continues in the same window.
+
+### Languages
+
+- **Found by name, tested:** Python, JavaScript, TypeScript, React JSX/TSX, Next.js, Angular, Vue and Svelte
+  (the `<script>` part), Go, Rust, Java, Kotlin, C#, C++, PHP, Ruby, Swift, Scala, Lua, Elixir, Dart.
+- **Imports followed** (exact references, call graph, rename): Python, JavaScript/TypeScript, Go,
+  Java/Kotlin/Scala, Rust. Other languages fall back to "likely" matches.
+- **Top-level constants:** JS/TS, Python, Go, Rust, Ruby, PHP, C/C++ `#define`, Swift, Kotlin, Scala, Dart.
+- **Searched as text:** SQL, HTML, CSS, JSON, YAML, Markdown and anything without a grammar.
+
+## Settings
+
+| Setting | Effect |
+|---|---|
+| `LUXURY_CONTEXT_HANDOFF=0` | handoff off |
+| `LUXURY_CONTEXT_HANDOFF_DAYS` | how old a handoff may be and still be offered to a new chat (default 3) |
+| `LUXURY_CONTEXT_TRIM=0` | output trimmer off |
+| `# full` at the end of a command | that command's output untrimmed |
+| `LUXURY_CONTEXT_HOME` | where indexes and handoffs are stored (default `~/.luxury-context`) |
+| `LUXURY_CONTEXT_OLLAMA`, `LUXURY_CONTEXT_EMBED_MODEL` | Ollama address and embedding model |
+| `LUXURY_CONTEXT_LSP_PYTHON`, `LUXURY_CONTEXT_LSP_TS`, … | language server command for `engine="lsp"` |
+
+## Privacy
+
+Everything runs locally. Your code, indexes and handoffs stay in `~/.luxury-context` on your machine. The only
+network use is installing the Python packages (PyPI), downloading language grammars on first use (GitHub), and,
+if you use it, your own local Ollama.
+
+## Development
+
+```
+python -m unittest discover -s tests -v
+```
+21 tests: every tool over real MCP, references through imports, aliases and re-exports, rename, call graph, the
+handoff cycle and the trimmer. They run on GitHub for Windows, macOS and Linux on every push.
 
 ## License
 
-MIT (see `LICENSE`). Free to use, change and share; keep the copyright notice.
+[MIT](LICENSE) © 2026 hasyaramprakash7. Free to use, change and share, including commercially; keep the copyright
+notice.
