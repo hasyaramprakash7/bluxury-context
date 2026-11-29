@@ -4,7 +4,11 @@ Tools
   repo_map         ranked map of the project's most important files and symbols (PageRank), within a token budget
   outline          names + signatures of everything in a file or folder, no bodies
   find_symbol      exact lookup of a function / class / method by name -> just its lines
-  find_references  where a name is used (file:line + the enclosing function)
+  find_references  every real use of one definition (syntax tree + imports, see semantic.py; or a language server)
+  call_graph       what a function calls and who calls it, resolved to file:line
+  replace_symbol   rewrite a whole function/class by name (syntax-checked)
+  insert_code      add code before/after a function/class
+  rename_symbol    rename a definition and its real uses across files (preview, then apply)
   search_code      plain-English / keyword search over whole functions (BM25 + local embeddings)
   index_status     what is indexed
 
@@ -30,7 +34,7 @@ import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "3.0.0"
+VERSION = "4.0.0"
 INDEX_FORMAT = 6
 OLLAMA = os.environ.get("LUXURY_CONTEXT_OLLAMA", "http://127.0.0.1:11434")
 EMBED_MODEL = os.environ.get("LUXURY_CONTEXT_EMBED_MODEL", "nomic-embed-text")
@@ -56,6 +60,9 @@ COMMON = set("self this cls true false none null nil undefined function return c
              "from export default if else for while try catch except raise throw async await static public private "
              "int str string bool void char float double list dict map set len print main init get set value data "
              "id name type key item items result args kwargs props state error err e i j k x y n".split())
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import semantic  # noqa: E402  code understanding: which definition a name means
 
 try:  # optional: fast vector maths
     import numpy as np
@@ -447,6 +454,7 @@ class Index:
         self._bm25 = None
         self._worker = None
         self._rank = None
+        self.model = semantic.Model(self, self._sem_lang, lambda rel: (self.root / rel).read_bytes())
         try:
             d = json.loads(self.path.read_text("utf-8"))
             if d.get("format") == INDEX_FORMAT:
@@ -614,6 +622,50 @@ class Index:
             if hits:
                 return hits
         return []
+
+    @staticmethod
+    def _sem_lang(rel: str) -> str | None:
+        if Path(rel).suffix.lower() in SCRIPT_HOSTS or Path(rel).suffix.lower() in DATA_EXT:
+            return None
+        return ts_language(rel)
+
+    def definitions(self, name: str, path: str = "") -> list[tuple[str, dict]]:
+        """Exact definitions only (no fuzzy matching): `name` or `Class.method`."""
+        syms = [(r, s) for r, s in self.all_symbols() if not path or path.lower() in r.lower()]
+        hits = [(r, s) for r, s in syms if s["qual"] == name or ("." not in name and s["name"] == name)]
+        if not hits and "." in name:
+            hits = [(r, s) for r, s in syms if s["qual"].endswith("." + name)]
+        return hits
+
+    def candidates(self, names: set[str]) -> list[str]:
+        """Files that may mention one of the names (index words, or a byte scan for short/common words)."""
+        with self.lock:
+            files = list(self.files.items())
+        out = []
+        for rel, f in files:
+            if any(n in f["idents"] for n in names):
+                out.append(rel)
+            elif any(len(n) < 3 or n.lower() in COMMON for n in names):
+                try:
+                    data = (self.root / rel).read_bytes()
+                except OSError:
+                    continue
+                if any(n.encode() in data for n in names):
+                    out.append(rel)
+        return out
+
+    def sem_references(self, rel: str, sym: dict, limit: int = 300) -> list[dict]:
+        cands = self.candidates({sym["name"]})
+        parsed = [c for c in cands if self._sem_lang(c) or c.endswith(".py")]
+        all_defs = self.definitions(sym["name"])
+        refs = self.model.references(rel, sym, parsed, all_defs, limit)
+        # files no parser understands (templates, SQL, docs…): plain text matches, marked as such
+        rx = re.compile(rf"(?<![A-Za-z0-9_$]){re.escape(sym['name'])}(?![A-Za-z0-9_$])")
+        for c in [c for c in cands if c not in parsed and Path(c).suffix.lower() not in DATA_EXT]:
+            for i, line in enumerate(read_lines(self.root, c), 1):
+                if rx.search(line):
+                    refs.append({"file": c, "line": i, "role": "text", "conf": "text", "in": "", "name": sym["name"]})
+        return refs
 
     def references(self, name: str, path: str = "", limit: int = 60) -> list[tuple[str, int, str, str]]:
         rx = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
@@ -865,19 +917,77 @@ def tool_find_symbol(args: dict) -> str:
     return "\n\n".join(out) + more
 
 
+def _pick(idx, args) -> tuple[list[tuple[str, dict]], str]:
+    name = str(args.get("name", "")).strip()
+    path = str(args.get("path", "")).replace("\\", "/")
+    defs = idx.definitions(name, path)
+    line = args.get("line")
+    if line and defs:
+        try:
+            ln = int(line)
+            near = [(r, s) for r, s in defs if s["start"] <= ln <= s["end"]]
+            defs = near or defs
+        except (TypeError, ValueError):
+            pass
+    return defs, name
+
+
 def tool_find_references(args: dict) -> str:
     name = str(args.get("name", "")).strip()
     if not name:
         return "Give a name to look up."
     idx = get_index(args.get("root"))
     idx.refresh()
-    refs = idx.references(name, str(args.get("path", "")), _i(args, "limit", 60, 1, 300))
+    defs, _ = _pick(idx, args)
+    limit = _i(args, "limit", 60, 1, 300)
+    want_possible = args.get("include_possible", False) not in (False, "false", 0)
+    if str(args.get("engine", "")).lower() == "lsp" and defs:
+        import lsp
+        res = lsp.references(idx.root, defs[0][0], defs[0][1], idx.candidates({defs[0][1]["name"]}))
+        if isinstance(res, str):
+            return res
+        by_file = defaultdict(list)
+        cache = {}
+        for rel, ln in res[:limit]:
+            enc = idx.model.enclosing(rel, ln)
+            lines = cache.setdefault(rel, read_lines(idx.root, rel))
+            text = lines[ln - 1].strip()[:160] if ln <= len(lines) else ""
+            by_file[rel].append(f"  {ln}: {text}" + (f"   ← in {enc['qual']}" if enc else ""))
+        return f"{len(res)} references (language server)\n" + "\n".join(f"{r}\n" + "\n".join(v) for r, v in by_file.items())
+    if defs:
+        blocks = []
+        for rel, sym in defs[:4]:
+            refs = idx.sem_references(rel, sym, 400)
+            n = Counter(r["conf"] for r in refs)
+            seen_lines = set()
+            refs = [r for r in refs if (r["file"], r["line"]) not in seen_lines and not seen_lines.add((r["file"], r["line"]))]
+            n = Counter(r["conf"] for r in refs)
+            shown = [r for r in refs if r["conf"] in ("exact", "likely", "text") or want_possible]
+            kind = "method" if "." in sym["qual"] and sym["kind"] == "function" else sym["kind"]
+            head = f"{sym['qual']} — {rel}:{sym['start']} ({kind}): {n['exact']} exact" + \
+                (f", {n['likely']} likely" if n["likely"] else "") + \
+                (f", {n['possible']} possible{' (include_possible=true to list)' if not want_possible else ''}"
+                 if n["possible"] else "")
+            by_file = defaultdict(list)
+            cache = {}
+            for r in shown[:limit]:
+                lines = cache.setdefault(r["file"], read_lines(idx.root, r["file"]))
+                text = lines[r["line"] - 1].strip()[:160] if r["line"] <= len(lines) else ""
+                tag = r["role"] + ("" if r["conf"] == "exact" else f", {r['conf']}")
+                by_file[r["file"]].append(f"  {r['line']} {tag}: {text}" + (f"   ← in {r['in']}" if r["in"] else ""))
+            body = "\n".join(f"{f}\n" + "\n".join(v) for f, v in by_file.items())
+            more = f"\n(limit reached: {limit} shown of {len(shown)})" if len(shown) > limit else ""
+            blocks.append(head + ("\n" + body if body else "") + more)
+        extra = f"\n\n({len(defs) - 4} more definitions named {name!r}; add path= to choose)" if len(defs) > 4 else ""
+        return "\n\n".join(blocks) + extra
+    refs = idx.references(name, str(args.get("path", "")), limit)
     if not refs:
         return f"No uses of {name!r} found (outside its definition)."
     by_file = defaultdict(list)
     for rel, line, enc, text in refs:
         by_file[rel].append(f"  {line}: {text}" + (f"   ← in {enc}" if enc else ""))
-    return "\n".join(f"{rel}\n" + "\n".join(v) for rel, v in by_file.items()) + \
+    return f"{name!r} is not defined in this project; text matches:\n" + \
+        "\n".join(f"{rel}\n" + "\n".join(v) for rel, v in by_file.items()) + \
         (f"\n(limit reached: {len(refs)} shown)" if len(refs) >= _i(args, "limit", 60, 1, 300) else "")
 
 
@@ -891,6 +1001,17 @@ def tool_outline(args: dict) -> str:
             if not f["symbols"]:
                 return f"{path}: {f['lines']} lines, no functions/classes found ({f['parser']}). Read it directly."
             docs = args.get("docs", False) not in (False, "false", 0)
+            if args.get("names_only", False) not in (False, "false", 0):
+                kids = defaultdict(list)
+                for s in f["symbols"]:
+                    if "." in s["qual"]:
+                        kids[s["qual"].rsplit(".", 1)[0]].append(s["name"])
+                out = [f"{path}:"]
+                for s in f["symbols"]:
+                    if "." not in s["qual"]:
+                        k = kids.get(s["qual"]) or []
+                        out.append(f"  {s['kind']} {s['name']}" + (f": {', '.join(k)}" if k else ""))
+                return "\n".join(out)
             kinds = {s["qual"]: s["kind"] for s in f["symbols"]}
             out, hidden = [f"{path} ({f['lines']} lines; start-end, signature)"], 0
             for s in f["symbols"]:
@@ -927,6 +1048,211 @@ def tool_outline(args: dict) -> str:
     if len(files) > limit:
         out.append(f"… {len(files) - limit} more files (raise max_files or use a deeper path)")
     return "\n".join(out)
+
+
+def tool_call_graph(args: dict) -> str:
+    idx = get_index(args.get("root"))
+    idx.refresh()
+    defs, name = _pick(idx, args)
+    if not defs:
+        return f"No function named {name!r}. Try find_symbol or search_code."
+    direction = str(args.get("direction", "both")).lower()
+    depth = _i(args, "depth", 1, 1, 3)
+    rel, sym = defs[0]
+    out = [f"{sym['qual']} — {rel}:{sym['start']}-{sym['end']}"]
+    if len(defs) > 1:
+        out[0] += f"   ({len(defs) - 1} other definitions share the name; add path= to choose)"
+    if direction in ("callees", "both", "calls"):
+        out.append("calls:")
+        external = []
+
+        def down(r, s, d, seen):
+            for c in idx.model.callees(r, s):
+                if c["defs"]:
+                    t, q, ln = c["defs"][0]
+                    out.append(f"{'  ' * d}{c['line']}: {c['name']} → {t}:{ln} {q}")
+                    if d < depth and (t, ln) not in seen:
+                        seen.add((t, ln))
+                        tgt = next((x for x in idx.files.get(t, {}).get("symbols", [])
+                                    if x["start"] == ln and x["qual"] == q), None)
+                        if tgt and tgt["kind"] not in CONTAINER_KINDS:
+                            down(t, tgt, d + 1, seen)
+                elif d == 1:
+                    external.append(c["name"])
+        down(rel, sym, 1, {(rel, sym["start"])})
+        if external:
+            out.append("  outside the project / unresolved: " + ", ".join(dict.fromkeys(external)))
+    if direction in ("callers", "both"):
+        out.append("called by:")
+
+        def up(r, s, d, seen):
+            refs = [x for x in idx.sem_references(r, s, 300)
+                    if x["conf"] in ("exact", "likely") and x["role"] in ("call", "ref")]
+            if not refs and d == 1:
+                out.append("  (no callers found)")
+            for x in refs:
+                enc = idx.model.enclosing(x["file"], x["line"])
+                lab = enc["qual"] if enc else "(top level)"
+                out.append(f"{'  ' * d}{x['file']}:{x['line']} {lab}" + ("" if x["conf"] == "exact" else " (likely)")
+                           + ("" if x["role"] == "call" else " (used as a value)"))
+                if enc and d < depth and (x["file"], enc["start"]) not in seen:
+                    seen.add((x["file"], enc["start"]))
+                    up(x["file"], enc, d + 1, seen)
+        up(rel, sym, 1, {(rel, sym["start"])})
+    return "\n".join(out)
+
+
+def _check_syntax(rel: str, data: bytes) -> bool:
+    """False when the file no longer parses (Python: ast; others: tree-sitter error nodes)."""
+    if rel.endswith(".py"):
+        try:
+            ast.parse(data.decode("utf-8", "replace"))
+            return True
+        except SyntaxError:
+            return False
+    lang = Index._sem_lang(rel)
+    if lang and tslp is not None:
+        try:
+            return not tslp.get_parser(lang).parse(data).root_node.has_error
+        except Exception:  # noqa: BLE001
+            return True
+    return True
+
+
+def _write_checked(idx, rel: str, new: bytes) -> str | None:
+    p = idx.root / rel
+    old = p.read_bytes()
+    if _check_syntax(rel, old) and not _check_syntax(rel, new):
+        return f"Not written: the change would break the syntax of {rel}. Check brackets/indentation and try again."
+    p.write_bytes(new)
+    return None
+
+
+def _one_def(idx, args):
+    defs, name = _pick(idx, args)
+    if not defs:
+        return None, f"No symbol named {name!r} (use the exact name or Class.method; find_symbol to look it up)."
+    if len(defs) > 1:
+        return None, f"{len(defs)} definitions named {name!r}: " + \
+            ", ".join(f"{r}:{s['start']}" for r, s in defs[:8]) + ". Add path= (and line=) to choose one."
+    return defs[0], ""
+
+
+def _line_span(data: bytes, start: int, end: int) -> tuple[int, int]:
+    """Byte offsets of lines start..end (1-based, inclusive; the end includes its newline)."""
+    offs = [0] + [i + 1 for i, b in enumerate(data) if b == 10]
+    a = offs[start - 1] if start - 1 < len(offs) else len(data)
+    b = offs[end] if end < len(offs) else len(data)
+    return a, b
+
+
+def _code_bytes(code: str, data: bytes) -> bytes:
+    nl = b"\r\n" if b"\r\n" in data[:4000] else b"\n"
+    return code.rstrip("\r\n").replace("\r\n", "\n").encode("utf-8").replace(b"\n", nl) + nl
+
+
+def tool_replace_symbol(args: dict) -> str:
+    idx = get_index(args.get("root"))
+    idx.refresh()
+    d, err = _one_def(idx, args)
+    if err:
+        return err
+    rel, sym = d
+    code = str(args.get("code", ""))
+    if not code.strip():
+        return "Give code= with the full new definition."
+    data = (idx.root / rel).read_bytes()
+    a, b = _line_span(data, sym["start"], sym["end"])
+    err = _write_checked(idx, rel, data[:a] + _code_bytes(code, data) + data[b:])
+    if err:
+        return err
+    idx.refresh()
+    n = code.rstrip("\r\n").count("\n") + 1
+    return f"Replaced {sym['qual']} in {rel} (lines {sym['start']}-{sym['end']} → {sym['start']}-{sym['start'] + n - 1})."
+
+
+def tool_insert_code(args: dict) -> str:
+    idx = get_index(args.get("root"))
+    idx.refresh()
+    d, err = _one_def(idx, args)
+    if err:
+        return err
+    rel, sym = d
+    code = str(args.get("code", ""))
+    if not code.strip():
+        return "Give code= to insert."
+    before = str(args.get("position", "after")).lower() == "before"
+    data = (idx.root / rel).read_bytes()
+    block = _code_bytes(code, data)
+    nl = b"\r\n" if b"\r\n" in data[:4000] else b"\n"
+    if before:
+        lead = lead_comment(read_lines(idx.root, rel), sym["start"])
+        a = _line_span(data, lead, lead)[0]
+        new, at = data[:a] + block + nl + data[a:], lead
+    else:
+        b = _line_span(data, sym["start"], sym["end"])[1]
+        if b and data[b - 1:b] != b"\n":
+            block = nl + block
+        new, at = data[:b] + nl + block + data[b:], sym["end"] + 2
+    err = _write_checked(idx, rel, new)
+    if err:
+        return err
+    idx.refresh()
+    return f"Inserted {code.rstrip(chr(10)).count(chr(10)) + 1} lines {'before' if before else 'after'} {sym['qual']} " \
+        f"in {rel} (at line {at})."
+
+
+def tool_rename_symbol(args: dict) -> str:
+    idx = get_index(args.get("root"))
+    idx.refresh()
+    d, err = _one_def(idx, args)
+    if err:
+        return err
+    rel, sym = d
+    new_name = str(args.get("new_name", "")).strip()
+    if not re.fullmatch(r"[A-Za-z_$][\w$]*", new_name):
+        return "Give new_name= (a valid identifier)."
+    apply = args.get("apply", False) not in (False, "false", 0)
+    with_likely = args.get("include_likely", True) not in (False, "false", 0)
+    refs = idx.sem_references(rel, sym, 5000)
+    keep = [r for r in refs if "start" in r and r["name"] == sym["name"] and
+            (r["conf"] == "exact" or (with_likely and r["conf"] == "likely"))]
+    occs, _, _ = idx.model.file(rel)
+    near = [o for o in occs if o.name == sym["name"] and sym["start"] <= o.line <= sym["start"] + 3]
+    head = next((o for o in near if o.role == "def"), near[0] if near else None)
+    if head is None:
+        return f"Could not find the name of {sym['qual']} on its definition line in {rel}."
+    edits = defaultdict(set)
+    edits[rel].add((head.start, head.end, head.line))
+    for r in keep:
+        edits[r["file"]].add((r["start"], r["end"], r["line"]))
+    skipped = [r for r in refs if r not in keep and r["name"] == sym["name"]]
+    alias_uses = sum(1 for r in refs if r["name"] != sym["name"])
+    total = sum(len(v) for v in edits.values())
+    summary = [f"rename {sym['qual']} → {new_name}: {total} places in {len(edits)} files" +
+               (f" ({alias_uses} uses under an import alias stay as they are)" if alias_uses else "") +
+               (f"; NOT changed: {len(skipped)} uncertain (" + ", ".join(f"{r['file']}:{r['line']}" for r in skipped[:6]) +
+                (" …" if len(skipped) > 6 else "") + ")" if skipped else "")]
+    for f, spots in sorted(edits.items()):
+        summary.append(f"  {f}: lines " + ", ".join(str(x[2]) for x in sorted(spots))[:200])
+    if not apply:
+        return "\n".join(summary) + "\n(preview only: call again with apply=true to write)"
+    old_b, new_b = sym["name"].encode(), new_name.encode()
+    written = {}
+    for f, spots in edits.items():
+        orig = (idx.root / f).read_bytes()
+        data = orig
+        for s0, e0, _ in sorted(spots, reverse=True):
+            if data[s0:e0] != old_b:
+                return f"Stopped: {f} changed since it was read (offset {s0}); nothing was written. Try again."
+            data = data[:s0] + new_b + data[e0:]
+        if _check_syntax(f, orig) and not _check_syntax(f, data):
+            return f"Stopped: renaming would break the syntax of {f}; nothing was written."
+        written[f] = data
+    for f, data in written.items():
+        (idx.root / f).write_bytes(data)
+    idx.refresh()
+    return "\n".join(summary) + "\nDone. Files changed on disk: Read them again before using Edit on them."
 
 
 def tool_repo_map(args: dict) -> str:
@@ -990,6 +1316,8 @@ TOOLS = [
                     "or a one-line summary per file for a folder. Much cheaper than reading the file.",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "File or folder, relative to the project"},
+         "names_only": {"type": "boolean", "description": "Just names, grouped by class (smallest output)"},
+         "docs": {"type": "boolean", "description": "Add each symbol's first doc line"},
          "max_files": {"type": "integer"}, **ROOT_PROP}, "required": ["path"]},
      "handler": tool_outline},
     {"name": "find_symbol",
@@ -1001,12 +1329,50 @@ TOOLS = [
          **ROOT_PROP}, "required": ["name"]},
      "handler": tool_find_symbol},
     {"name": "find_references",
-     "description": "Where a name is used: file, line, the line's text and the function it is in. "
-                    "Text-based (does not resolve which of several same-named symbols is meant).",
+     "description": "Every place that really uses one definition: follows imports, aliases and re-exports; skips "
+                    "comments, strings and other things that share the name. Each line: role (call/import/ref/type) "
+                    "and the function it is in. engine='lsp' asks the language server when one is installed.",
      "inputSchema": {"type": "object", "properties": {
-         "name": {"type": "string"}, "path": {"type": "string"}, "limit": {"type": "integer"}, **ROOT_PROP},
+         "name": {"type": "string", "description": "Name or Class.method"},
+         "path": {"type": "string", "description": "File of the definition, when several share the name"},
+         "line": {"type": "integer", "description": "A line inside the definition, to choose one"},
+         "include_possible": {"type": "boolean", "description": "Also list uncertain matches"},
+         "engine": {"type": "string", "enum": ["syntax", "lsp"]},
+         "limit": {"type": "integer"}, **ROOT_PROP},
          "required": ["name"]},
      "handler": tool_find_references},
+    {"name": "call_graph",
+     "description": "What a function calls (each resolved to file:line) and who calls it, optionally a few levels "
+                    "deep. Trace a flow without opening files.",
+     "inputSchema": {"type": "object", "properties": {
+         "name": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer"},
+         "direction": {"type": "string", "enum": ["callers", "callees", "both"]},
+         "depth": {"type": "integer", "description": "1-3 (default 1)"}, **ROOT_PROP}, "required": ["name"]},
+     "handler": tool_call_graph},
+    {"name": "replace_symbol",
+     "description": "Replace a whole function/class/method (exactly the lines find_symbol shows) with new code. "
+                    "Cheaper than Read + Edit. Refuses a change that breaks the file's syntax.",
+     "inputSchema": {"type": "object", "properties": {
+         "name": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer"},
+         "code": {"type": "string", "description": "The complete new definition, with its indentation"}, **ROOT_PROP},
+         "required": ["name", "code"]},
+     "handler": tool_replace_symbol},
+    {"name": "insert_code",
+     "description": "Insert code right after (or before) a function/class/method.",
+     "inputSchema": {"type": "object", "properties": {
+         "name": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer"},
+         "code": {"type": "string"}, "position": {"type": "string", "enum": ["after", "before"]}, **ROOT_PROP},
+         "required": ["name", "code"]},
+     "handler": tool_insert_code},
+    {"name": "rename_symbol",
+     "description": "Rename a definition and every real use of it across the project (imports and aliases "
+                    "included; unrelated things with the same name left alone). Preview first; apply=true writes.",
+     "inputSchema": {"type": "object", "properties": {
+         "name": {"type": "string"}, "new_name": {"type": "string"}, "path": {"type": "string"},
+         "line": {"type": "integer"}, "apply": {"type": "boolean"},
+         "include_likely": {"type": "boolean", "description": "Also rename likely-but-unprovable uses (default true)"},
+         **ROOT_PROP}, "required": ["name", "new_name"]},
+     "handler": tool_rename_symbol},
     {"name": "search_code",
      "description": "Find code from a plain-English question or keywords when you don't know the name. Hybrid keyword + "
                     "meaning search over whole functions; returns small windows with file:line and the function name.",

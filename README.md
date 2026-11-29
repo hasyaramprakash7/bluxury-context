@@ -20,9 +20,24 @@ Free, offline, runs on your own machine.
 | `repo_map` | Ranked overview of the project (most-used code first, PageRank over who-uses-what) within a token budget; `focus` ranks around a topic |
 | `outline` | Every class, function, method and top-level constant of a file, with line ranges and signatures (no bodies). For a folder: one line per file |
 | `find_symbol` | The exact code of a function, class, method or constant by name (`Class.method` works) |
-| `find_references` | Where a name is used, and inside which function (text match; see limits) |
+| `find_references` | Every **real** use of one definition: follows imports, aliases (`import {a as b}`), re-exports (`index.ts`), namespace imports (`U.format`), `self`/`this`, and simple types (`x = Foo()`, `-> Foo`). Skips comments, strings, object keys and other things that share the name. `engine="lsp"` asks a language server instead |
+| `call_graph` | What a function calls (each resolved to `file:line`) and who calls it, up to 3 levels |
+| `rename_symbol` | Rename a definition and its real uses across files. Preview first, `apply=true` writes; refuses changes that break syntax |
+| `replace_symbol` / `insert_code` | Rewrite a whole function/class, or add code next to one, without reading the file first (syntax-checked) |
 | `search_code` | Plain-English search: keywords (BM25) + local embeddings (Ollama `nomic-embed-text`) |
 | `index_status` | Files, symbols, chunks, embedding progress |
+
+`outline` also has `names_only=true` (just names grouped by class: the smallest overview).
+
+### How it understands code (`semantic.py`)
+
+The syntax tree of every file gives each identifier a role (definition, import, call, type, use, object key), never
+counting comments or strings. Imports are read per language (Python, JS/TS, Go, Java/Kotlin/Scala, Rust) and resolved
+to project files, so a name is linked to the definition it really means. Every reference gets a confidence:
+**exact** (proved through definitions and imports), **likely** (only one definition in the project fits), or
+**possible** (hidden unless you ask). Optional exact mode: with pyright, typescript-language-server, gopls,
+rust-analyzer, clangd … on PATH (or `LUXURY_CONTEXT_LSP_PYTHON` / `LUXURY_CONTEXT_LSP_TS` …), `engine="lsp"` uses
+the language server, kept running between calls.
 
 The index updates itself when files change; only changed files are re-parsed. Add a `.luxuryignore` file (one glob
 per line) to skip generated folders. Data lives in `~/.luxury-context` (set `LUXURY_CONTEXT_HOME` to move it), never
@@ -63,8 +78,8 @@ Then start a **new** Claude Code session. Re-running the installer is safe (it a
 Options: `install.py --compact-at 75` (or `0` for Claude's default), `--project "<folder>"` (starter `CLAUDE.md`),
 `--index "<folder>"` (pre-build an index). `uninstall.py` removes everything (`--index` also deletes the data folder).
 
-Check it works: `.venv/Scripts/python -m unittest discover -s tests -v` (12 tests: every tool over real MCP stdio,
-the handoff cycle, the trimmer). The same tests run on GitHub for Windows, macOS and Linux.
+Check it works: `.venv/Scripts/python -m unittest discover -s tests -v` (20 tests: every tool over real MCP stdio,
+references through imports/aliases/re-exports, rename, call graph, the handoff cycle, the trimmer). The same tests run on GitHub for Windows, macOS and Linux.
 
 Switches: `LUXURY_CONTEXT_HANDOFF=0` (handoff off), `LUXURY_CONTEXT_HANDOFF_DAYS` (how old a handoff may be and still
 be offered to a new chat, default 3), `LUXURY_CONTEXT_TRIM=0` (trimmer off), `# full` at the end of a command (that
@@ -92,35 +107,61 @@ result.
 ## Measured results (30 Nov 2026, Windows 11)
 
 Two real projects: a Python + React app (1,174 files, 116 of them code) and a JavaScript Cloudflare Worker (78 files).
-Tokens = characters / 4. Everything here can be re-run on your own code with `bench.py` and `bench_vs.py`.
+Tokens = characters / 4. Everything here can be re-run on your own code with `bench.py`, `bench_vs.py` and `bench_refs.py`.
 
-### Head-to-head with Serena 2.1.0 (`bench_vs.py`)
+### Head-to-head with Serena 2.1.0
 
 Both servers were called over real MCP stdio, the way Claude Code calls them, with default settings, on the same
 copies of the projects and the same 80 functions (40 per project). Serena used its language servers (pyright and
 typescript-language-server), with both languages enabled and the same files visible.
 
-| | luxury-context | Serena |
+#### Who uses this function? (`bench_refs.py`, v4)
+
+Scored against an **answer key from real language servers** (pyright for Python, typescript-language-server for
+JS/TS) with every file that mentions the name opened. 80 functions and methods, 292 real references. "Perfect" =
+exactly the key, nothing missing, nothing extra.
+
+| | Correct places | Places found | Perfect answers | Time per call |
+|---|---|---|---|---|
+| luxury-context v3 (text match) | 15–79% | 99–100% | 52/80 | 3–10 ms |
+| **luxury-context v4 (syntax + imports)** | **99–100%** | **94–100%** | **76/80** | 49–170 ms |
+| Serena 2.1.0 (language servers) | 100% | 20–88% | 51/80 | 225–354 ms |
+
+Per project: Worker (JS) v4 40/40 perfect, Serena 14/40; app (Python + React) v4 36/40, Serena 37/40.
+
+Honest reading:
+- **On the Python app, Serena is still slightly more exact** (37 vs 36 perfect; it never reports a wrong place).
+  It has a real type checker; ours infers simple types only (`x = Foo()`, `-> Foo`, `self.x = Foo()`). Our misses
+  there: methods called on objects whose type only a type checker knows (a method name defined in two classes,
+  called on a value returned through a library), and very common method names (`.wait()`, `.start()`) on objects of unknown type,
+  which we deliberately don't guess.
+- **On the JavaScript Worker, Serena found only 1 in 5 uses.** That project has no `jsconfig.json`, and Serena's
+  TypeScript server then searches the open file only. Ours reads the imports itself, so it doesn't need one.
+- `find_references(engine="lsp")` gives you the language server's exact answer too, whenever one is installed.
+
+#### Everything else (`bench_vs.py`)
+
+| | luxury-context v4 | Serena |
 |---|---|---|
 | **Find a function by name**: found | **80/80 (100%)** | **80/80 (100%)** |
 | tokens per answer (Worker / app) | **109 / 377** | 154 / 440 |
-| time per call (Worker / app) | **42 / 124 ms** | 156 / 232 ms |
+| time per call (Worker / app) | **28 / 127 ms** | 135 / 242 ms |
 | **File overview**: target listed | **79/80 (99%)** | 74/80 (93%) |
-| tokens per overview (Worker / app) | 521 / 248 | **250 / 92** |
-| **Who uses it**: time per call (Worker / app) | **50 / 134 ms** | 485 / 735 ms |
-| Start-up (Worker / app) | **0.2 / 0.4 s** | 2.7–5.1 s |
+| tokens, detailed overview with line numbers (Worker / app) | 521 / 248 | — |
+| tokens, names-only overview (Worker / app) | 304 / **93** | **250 / 92** |
+| **Who uses it**: tokens / time per call (Worker / app) | 129 / 109 tokens, **74 / 190 ms** | 67 / 288 tokens, 481 / 771 ms |
+| Start-up (Worker / app) | **0.3 / 0.9 s** | 2.9 / 5.1 s |
+| Call graph (calls + callers, resolved) | ✅ `call_graph` | ❌ (references only) |
+| Rename / replace / insert by symbol | ✅ (syntax-checked) | ✅ |
 | Plain-English search | ✅ `search_code` | ❌ none (regex only) |
 | Project map | ✅ `repo_map` | ❌ |
-| Edit / rename by symbol | ❌ (Claude's own Edit) | ✅ |
 | Setup | pip install, no language servers | one language server per language (Node, uv, pyright …) |
 
 Honest reading:
-- **Lookups by name are a tie on accuracy.** luxury-context is 15–30% cheaper per answer and 2–4× faster.
-- **Serena's file overview is 2–3× smaller**, because it lists names only. Ours adds line ranges and parameters, so
-  Claude can Read the exact lines next without another lookup. Whether that pays off depends on the next step.
-- **References: Serena is more precise.** It resolves which symbol is meant. Ours matches text, so it lists more
-  places (imports and comments too) and can't tell apart two functions that share a name. There is no ground truth
-  in this test, so neither side gets a score here.
+- **Lookups by name are a tie on accuracy.** luxury-context is 15–30% cheaper per answer and 2–5× faster.
+- **Overviews:** the new `names_only=true` overview is as small as Serena's on the app (93 vs 92 tokens) and 20%
+  bigger on the Worker (it also lists functions nested inside functions). The default overview adds line ranges
+  and parameters, so Claude can Read the exact lines next without another lookup.
 - During setup, Serena needed `uv`, a working uv-managed Python and network access for its language servers. On this
   machine that took several fixes behind an HTTPS-inspecting antivirus. luxury-context needs one `pip install`.
 

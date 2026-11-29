@@ -3,6 +3,9 @@
 - Before reading a big file, use the luxury-context tools: `outline` (a file's functions with line numbers),
   `find_symbol` (one function/class by name), `repo_map` (project overview), `search_code` (plain-English search).
   Then Read only the lines you need. Always Read the exact lines before editing them.
+- To understand or change code across files: `find_references` (real uses of one definition, through imports),
+  `call_graph` (what a function calls / who calls it), `rename_symbol` (preview, then apply=true),
+  `replace_symbol` / `insert_code` (rewrite or add a whole function without reading the file first).
 - Long command output is trimmed automatically; the trimmed note gives the path of the full log if you need it.
   Add `# full` to a command only when the complete output is really needed.
 - In the browser, read page text (get_page_text / read_page / javascript) first; take a screenshot only to judge

@@ -140,6 +140,151 @@ class Tools(unittest.TestCase):
         self.assertIn("No symbol", self.c.call("find_symbol", {"name": "refund_order"}))
 
 
+SEM_FILES = {
+    "billing/invoice.py": '''def apply(total, rate):
+    """Apply a discount."""
+    return total * rate
+
+
+class Invoice:
+    def total(self):
+        return self.apply_tax(apply(10, 2))
+
+    def apply_tax(self, x):
+        return x
+
+
+class Other:
+    def apply_tax(self):
+        return 0
+
+
+def report(rows):
+    def fmt(r):
+        return str(r)
+    return [fmt(r) for r in rows]
+''',
+    "billing/__init__.py": "from .invoice import apply, Invoice\n",
+    "shop/cart.py": '''from billing.invoice import apply as ap
+from billing import Invoice
+
+
+def checkout(cart):
+    # apply the discount
+    msg = "apply"
+    cart.apply()
+    inv = Invoice()
+    inv.apply_tax(1)
+    return ap(cart, 0.9)
+''',
+    "shop/other.py": "def apply():\n    return 1\n\n\ndef run():\n    return apply()\n",
+    "web/util.js": "export function format(x) {\n  return String(x);\n}\n",
+    "web/index.js": "export { format } from './util';\n",
+    "web/app.js": "import { format as fmt } from './index';\n// format here\nconst s = 'format';\n"
+                  "export function show(o) {\n  o.format();\n  return fmt(1);\n}\nconst cfg = { format: 1 };\n",
+    "web/ns.js": "import * as U from './util';\nexport const two = () => U.format(2);\n",
+    "web/other.js": "function format() { return 0 }\nformat();\n",
+}
+
+
+def has_tree_sitter() -> bool:
+    try:
+        import tree_sitter_language_pack  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+class Understanding(unittest.TestCase):
+    """find_references / call_graph / rename know which definition a name means (v4)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="luxury-sem-"))
+        for rel, text in SEM_FILES.items():
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, "utf-8")
+        self.c = MCPClient([sys.executable, str(HERE / "server.py")], cwd=str(self.root),
+                           env={"LUXURY_CONTEXT_ROOT": str(self.root)})
+
+    def tearDown(self):
+        self.c.close()
+
+    def lines(self, out: str, rel: str) -> set[int]:
+        """Line numbers listed under one file in a find_references answer."""
+        got, cur = set(), None
+        for line in out.splitlines():
+            if not line.startswith(" "):
+                cur = line.strip()
+            elif cur == rel:
+                got.add(int(line.split()[0]))
+        return got
+
+    def test_python_references_follow_imports_and_aliases(self):
+        out = self.c.call("find_references", {"name": "apply", "path": "billing/invoice.py"})
+        self.assertEqual(self.lines(out, "shop/cart.py"), {1, 11})  # alias import + ap(…), not comment/string/cart.apply
+        self.assertEqual(self.lines(out, "billing/__init__.py"), {1})
+        self.assertEqual(self.lines(out, "billing/invoice.py"), {8})
+        self.assertNotIn("shop/other.py", out)  # a different function with the same name
+
+    def test_method_references_use_local_types(self):
+        out = self.c.call("find_references", {"name": "Invoice.apply_tax"})
+        self.assertEqual(self.lines(out, "shop/cart.py"), {10})  # inv = Invoice(); inv.apply_tax(1)
+        self.assertEqual(self.lines(out, "billing/invoice.py"), {8})  # self.apply_tax inside Invoice
+
+    def test_nested_function(self):
+        out = self.c.call("find_references", {"name": "report.fmt"})
+        self.assertEqual(self.lines(out, "billing/invoice.py"), {22})
+
+    def test_call_graph(self):
+        out = self.c.call("call_graph", {"name": "checkout"})
+        self.assertIn("ap → billing/invoice.py:1 apply", out)
+        self.assertIn("inv.apply_tax → billing/invoice.py:10 Invoice.apply_tax", out)
+        callers = self.c.call("call_graph", {"name": "apply", "path": "billing/invoice.py", "direction": "callers"})
+        self.assertIn("shop/cart.py:11 checkout", callers)
+        self.assertIn("Invoice.total", callers)
+
+    def test_rename_python(self):
+        prev = self.c.call("rename_symbol", {"name": "apply", "path": "billing/invoice.py", "new_name": "apply_discount"})
+        self.assertIn("preview only", prev)
+        self.assertNotIn("apply_discount", (self.root / "shop/cart.py").read_text("utf-8"))
+        self.c.call("rename_symbol", {"name": "apply", "path": "billing/invoice.py", "new_name": "apply_discount",
+                                      "apply": True})
+        cart = (self.root / "shop/cart.py").read_text("utf-8")
+        self.assertIn("from billing.invoice import apply_discount as ap", cart)
+        self.assertIn("cart.apply()", cart)  # unrelated object left alone
+        self.assertIn("# apply the discount", cart)
+        self.assertIn("apply_discount, Invoice", (self.root / "billing/__init__.py").read_text("utf-8"))
+        self.assertIn("return apply()", (self.root / "shop/other.py").read_text("utf-8"))
+
+    def test_replace_and_insert(self):
+        bad = self.c.call("replace_symbol", {"name": "run", "code": "def run(:\n    return 2"})
+        self.assertIn("Not written", bad)
+        self.assertIn("Replaced run", self.c.call("replace_symbol", {"name": "run", "code": "def run():\n    return 2"}))
+        self.c.call("insert_code", {"name": "run", "code": "def extra():\n    return run()"})
+        text = (self.root / "shop/other.py").read_text("utf-8")
+        self.assertIn("def run():\n    return 2\n", text)
+        self.assertIn("def extra():", text)
+
+    def test_outline_names_only(self):
+        out = self.c.call("outline", {"path": "billing/invoice.py", "names_only": True})
+        self.assertIn("class Invoice: total, apply_tax", out)
+        self.assertNotIn("return", out)
+
+    def test_javascript_reexports_aliases_namespaces(self):
+        if not has_tree_sitter():
+            self.skipTest("tree-sitter-language-pack not installed")
+        out = self.c.call("find_references", {"name": "format", "path": "web/util.js"})
+        self.assertEqual(self.lines(out, "web/app.js"), {1, 6})  # not the comment, string, o.format() or the key
+        self.assertEqual(self.lines(out, "web/index.js"), {1})
+        self.assertEqual(self.lines(out, "web/ns.js"), {2})
+        self.assertNotIn("web/other.js", out)
+        self.c.call("rename_symbol", {"name": "format", "path": "web/util.js", "new_name": "formatValue", "apply": True})
+        self.assertTrue((self.root / "web/app.js").read_text("utf-8").startswith("import { formatValue as fmt }"))
+        self.assertIn("U.formatValue(2)", (self.root / "web/ns.js").read_text("utf-8"))
+        self.assertIn("function format()", (self.root / "web/other.js").read_text("utf-8"))
+
+
 def run_hook(script: str, data: dict, env: dict | None = None) -> str:
     r = subprocess.run([sys.executable, str(HERE / script)], input=json.dumps(data).encode(), capture_output=True,
                        env={**os.environ, **(env or {})})

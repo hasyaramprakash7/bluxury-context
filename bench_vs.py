@@ -61,7 +61,7 @@ def count_places(txt: str) -> int:
     try:
         data = json.loads(txt)
     except ValueError:
-        return len(re.findall(r"^\s*\d+:", txt, re.M))
+        return len(re.findall(r"^\s*\d+[ :]", txt, re.M))
     n = 0
 
     def walk(x):
@@ -119,12 +119,13 @@ def bench_project(root: str, serena: str, n: int) -> dict:
         if side == "luxury":
             a = [("find_symbol", {"name": q["name"]}) for q in qs]
             b = [("outline", {"path": q["file"]}) for q in qs]
-            cc = [("find_references", {"name": q["name"]}) for q in qs[:15]]
+            cc = [("find_references", {"name": q["name"], "path": q["file"], "line": q["line"]}) for q in qs[:15]]
         else:
             a = [("find_symbol", {"name_path_pattern": q["name"], "include_body": True}) for q in qs]
             b = [("get_symbols_overview", {"relative_path": q["file"], "depth": 1}) for q in qs]
             cc = [("find_referencing_symbols", {"name_path": q["name"], "relative_path": q["file"]}) for q in qs[:15]]
         ra, rb, rc = run_side(c, a), run_side(c, b), run_side(c, cc)
+        rb2 = run_side(c, [("outline", {"path": q["file"], "names_only": True}) for q in qs]) if side == "luxury" else rb
         c.close()
         def found(q, txt):
             # the definition line, without keywords some tools leave out of the body (Serena drops "export const ")
@@ -142,6 +143,8 @@ def bench_project(root: str, serena: str, n: int) -> dict:
             "find_ms": round(1000 * sum(s for _, s in ra) / max(len(ra), 1)),
             "outline_hit": hit_b, "outline_tok": sum(len(t) for t, _ in rb) // TOK // max(len(qs), 1),
             "outline_ms": round(1000 * sum(s for _, s in rb) / max(len(rb), 1)),
+            "names_hit": sum(1 for q, (txt, _) in zip(qs, rb2) if re.search(rf"\b{re.escape(q['name'])}\b", plain(txt))),
+            "names_tok": sum(len(t) for t, _ in rb2) // TOK // max(len(qs), 1),
             "refs_tok": sum(len(t) for t, _ in rc) // TOK // max(len(rc), 1),
             "refs_ms": round(1000 * sum(s for _, s in rc) / max(len(rc), 1)),
             "refs_places": sum(places),
@@ -169,7 +172,8 @@ def main(argv):
         for key, lab in (("cold_start_s", "cold start (s)"), ("find_hit", "find by name: found"),
                          ("find_tok", "  tokens / answer"), ("find_ms", "  ms / call"),
                          ("outline_hit", "file overview: listed"), ("outline_tok", "  tokens / answer"),
-                         ("outline_ms", "  ms / call"), ("refs_tok", "who uses it: tokens"), ("refs_ms", "  ms / call"),
+                         ("outline_ms", "  ms / call"), ("names_hit", "names-only overview"),
+                         ("names_tok", "  tokens / answer"), ("refs_tok", "who uses it: tokens"), ("refs_ms", "  ms / call"),
                          ("refs_places", "  places listed"), ("errors", "errors")):
             a, b = r["luxury"][key], r["serena"][key]
             fmt = (lambda v: f"{v}/{q} = {v / q:.0%}") if key.endswith("_hit") else (lambda v: f"{v:,}")
