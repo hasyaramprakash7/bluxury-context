@@ -1,3 +1,5 @@
+<p align="center"><img src=".claude-plugin/icon.png" width="128" alt="Luxury Context logo"></p>
+
 # Luxury Context
 
 **The token saver for Claude Code.** Claude reads only the code it needs, understands how your project fits
