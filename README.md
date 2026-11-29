@@ -63,6 +63,9 @@ The first session sets up a private Python environment for the plugin (10–60 s
 system Python). If the code tools show as not connected in that very first session, run `/mcp` and reconnect, or
 start a new session.
 
+Claude is told about the tools at the start of every chat (a short note of about 100 tokens), so it uses them
+without you asking.
+
 Optional: make long chats compact a little earlier (at 80% instead of near 100%), which keeps every message
 smaller. A plugin can't change this setting for you; add it to `~/.claude/settings.json`:
 ```json
@@ -228,8 +231,21 @@ A new chat receives about 500–2,500 tokens of handoff instead of you re-explai
 - **Vague plain-English questions** still miss about 1 in 3; Claude then falls back to its normal search. Exact
   names (`find_symbol`, `outline`) are always exact.
 - **Framework wiring** (which URL calls which view, dependency injection) isn't understood.
-- **Not measured yet:** savings over a whole week of real use. `usage_report.py "<session .jsonl>"` shows where a
-  session's usage went, so you can compare before and after on your own sessions.
+- **A whole real chat, before vs after:** one long real coding chat (a WhatsApp business app feature, made before
+  Luxury Context was installed) produced about 218,000 tokens of tool output. Of that, 25,458 tokens were 9
+  whole-file reads (about 20,000 fewer with `outline`/`find_symbol` at the measured rate) and 54,895 tokens were
+  25 long command outputs (the trimmer cuts 19–83% of such output). That's roughly **15–25% less tool output** for
+  that chat. Talking, planning and short commands aren't reduced at all, so mostly-conversation chats save little.
+
+### Measure your own savings
+
+Luxury Context counts what it saves while you use it (sizes only, no code), in `~/.luxury-context/stats.jsonl`:
+```
+python savings_report.py --days 7
+```
+It shows calls per tool, tokens used, what reading the whole file or printing the whole output would have cost,
+and the total saved. Only clear cases are counted (`find_symbol`, `outline`, `search_code`, trimmed output), so the
+total is a floor. `usage_report.py "<session .jsonl>"` shows where one chat's usage went.
 
 ## How it works
 
@@ -275,6 +291,8 @@ simply continues in the same window.
 | `LUXURY_CONTEXT_HANDOFF=0` | handoff off |
 | `LUXURY_CONTEXT_HANDOFF_DAYS` | how old a handoff may be and still be offered to a new chat (default 3) |
 | `LUXURY_CONTEXT_TRIM=0` | output trimmer off |
+| `LUXURY_CONTEXT_STATS=0` | stop recording savings |
+| `LUXURY_CONTEXT_RULES=0` | no tool note at chat start (plugin) |
 | `# full` at the end of a command | that command's output untrimmed |
 | `LUXURY_CONTEXT_HOME` | where indexes and handoffs are stored (default `~/.luxury-context`) |
 | `LUXURY_CONTEXT_OLLAMA`, `LUXURY_CONTEXT_EMBED_MODEL` | Ollama address and embedding model |
@@ -291,7 +309,7 @@ if you use it, your own local Ollama.
 ```
 python -m unittest discover -s tests -v
 ```
-21 tests: every tool over real MCP, references through imports, aliases and re-exports, rename, call graph, the
+23 tests: every tool over real MCP, references through imports, aliases and re-exports, rename, call graph, the
 handoff cycle and the trimmer. They run on GitHub for Windows, macOS and Linux on every push.
 
 ## License

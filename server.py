@@ -34,7 +34,7 @@ import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "4.0.0"
+VERSION = "4.2.0"
 INDEX_FORMAT = 6
 OLLAMA = os.environ.get("LUXURY_CONTEXT_OLLAMA", "http://127.0.0.1:11434")
 EMBED_MODEL = os.environ.get("LUXURY_CONTEXT_EMBED_MODEL", "nomic-embed-text")
@@ -1388,6 +1388,33 @@ TOOLS = [
 ]
 
 
+# ------------------------------------------------------------------ savings stats (savings_report.py)
+def record_stats(tool: str, args: dict, text: str):
+    """One line per tool call: characters returned, and — only where it is clear — what Claude would otherwise
+    have read: the whole file(s) for find_symbol / outline of a file, the top result's file for search_code.
+    Other tools are counted without claiming a saving."""
+    if os.environ.get("LUXURY_CONTEXT_STATS") == "0":
+        return
+    try:
+        idx = get_index(args.get("root"))
+        sizes = {rel: f["size"] for rel, f in idx.files.items()}
+        instead = 0
+        if tool == "find_symbol":
+            files = dict.fromkeys(re.findall(r"^── (.+?):\d+", text, re.M))
+            instead = sum(sizes.get(f, 0) for f in files)
+        elif tool == "outline":
+            instead = sizes.get(str(args.get("path", "")).replace("\\", "/").strip("/"), 0)
+        elif tool == "search_code":
+            m = re.search(r"^── (.+?):\d+", text, re.M)
+            instead = sizes.get(m.group(1), 0) if m else 0
+        line = {"t": int(time.time()), "tool": tool, "cwd": str(idx.root), "used": len(text),
+                "instead": instead if instead > len(text) else 0}
+        with open(STORE / "stats.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+    except Exception:  # noqa: BLE001  stats must never break a tool call
+        pass
+
+
 # ------------------------------------------------------------------ MCP over stdio
 def reply(mid, result=None, error=None):
     msg = {"jsonrpc": "2.0", "id": mid}
@@ -1426,6 +1453,7 @@ def main():
                     continue
                 try:
                     text, err = t["handler"](p.get("arguments") or {}), False
+                    record_stats(t["name"], p.get("arguments") or {}, text)
                 except Exception as exc:  # noqa: BLE001
                     text, err = f"{type(exc).__name__}: {exc}", True
                 reply(mid, {"content": [{"type": "text", "text": text}], "isError": err})

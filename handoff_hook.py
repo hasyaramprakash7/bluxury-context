@@ -216,6 +216,23 @@ def one_line(p: Path) -> str:
         (f" — files: {', '.join(Path(x).name for x in files)}" if files else "") + f"  [{p}]"
 
 
+RULES = ("Token-saving tools (luxury-context) are available. Before reading a big file, use outline (its functions "
+         "with line numbers) or find_symbol (one function by name), then Read only the lines you need. For "
+         "questions across files use find_references (real uses, through imports) and call_graph; repo_map for "
+         "an overview; search_code when you don't know the name. rename_symbol / replace_symbol / insert_code "
+         "change code by name.")
+
+
+def wants_rules() -> bool:
+    """The short tool rules, for plugin installs only: the installer script puts them in ~/.claude/CLAUDE.md."""
+    if not os.environ.get("CLAUDE_PLUGIN_ROOT") or os.environ.get("LUXURY_CONTEXT_RULES") == "0":
+        return False
+    try:
+        return "luxury-context:start" not in (Path.home() / ".claude" / "CLAUDE.md").read_text("utf-8", errors="replace")
+    except OSError:
+        return True
+
+
 def context(text: str) -> None:
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
 
@@ -251,30 +268,31 @@ def main():
             save_all(f, render(f), "end", session)
     elif event == "SessionStart":
         source = data.get("source", "")
+        parts = [RULES] if wants_rules() and source in ("startup", "clear", "compact") else []
         if source == "compact":
             if pending.exists():
                 f = json.loads(pending.read_text("utf-8"))
                 f["summary"] = ""  # the new summary is already in the context
                 pending.unlink(missing_ok=True)
-                context("Hard facts saved automatically just before this compact (luxury-context). They complement "
-                        "the summary above; trust them for exact file names, commits and the task list.\n\n"
-                        + render(f))
+                parts.append("Hard facts saved automatically just before this compact (luxury-context). They "
+                             "complement the summary above; trust them for exact file names, commits and the task "
+                             "list.\n\n" + render(f))
         elif source in ("startup", "clear"):
             recent = recent_sessions(folder)
-            if not recent:
-                return
-            _, newest, _ = recent[0]
-            text = ("Handoff from the previous Claude Code session in this folder, saved automatically "
-                    "(luxury-context). If the user's request continues that work, carry on from it without asking "
-                    "them to repeat anything; if it is a new task, ignore it.\n\n"
-                    + clip(newest.read_text("utf-8", errors="replace"), 7000))
-            if len(recent) > 1:
-                text += ("\n\n## Earlier chats in this folder (newest first)\n"
-                         "If the user means one of these (\"the project we did before\" may be any of them), Read its "
-                         "file before answering; if it is unclear which one, list them and ask.\n"
-                         + "\n".join(one_line(p) for _, p, _ in recent[1:5]))
-            context(text)
-
+            if recent:
+                _, newest, _ = recent[0]
+                text = ("Handoff from the previous Claude Code session in this folder, saved automatically "
+                        "(luxury-context). If the user's request continues that work, carry on from it without "
+                        "asking them to repeat anything; if it is a new task, ignore it.\n\n"
+                        + clip(newest.read_text("utf-8", errors="replace"), 7000))
+                if len(recent) > 1:
+                    text += ("\n\n## Earlier chats in this folder (newest first)\n"
+                             "If the user means one of these (\"the project we did before\" may be any of them), "
+                             "Read its file before answering; if it is unclear which one, list them and ask.\n"
+                             + "\n".join(one_line(p) for _, p, _ in recent[1:5]))
+                parts.append(text)
+        if parts:
+            context("\n\n".join(parts))
 
 if __name__ == "__main__":
     try:

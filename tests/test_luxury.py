@@ -132,6 +132,15 @@ class Tools(unittest.TestCase):
         out = self.c.call("repo_map", {})
         self.assertIn("billing/invoice.py", out)
 
+    def test_savings_are_recorded_and_reported(self):
+        self.c.call("find_symbol", {"name": "send_reminder"})
+        stats = [json.loads(x) for x in (Path(HOME) / "stats.jsonl").read_text("utf-8").splitlines()]
+        last = [s for s in stats if s["tool"] == "find_symbol"][-1]
+        self.assertGreater(last["instead"], last["used"])  # the whole file would have been bigger
+        r = subprocess.run([sys.executable, str(HERE / "savings_report.py")], capture_output=True, text=True,
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertIn("Counted savings", r.stdout)
+
     def test_index_updates_when_file_changes(self):
         p = self.root / "billing" / "refunds.py"
         p.write_text("def refund_order(order_id):\n    return order_id\n", "utf-8")
@@ -344,6 +353,19 @@ class Hooks(unittest.TestCase):
         there = json.loads(run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
                                                         "session_id": "s4", "cwd": str(other)}))
         self.assertIn("Work on the other project", there["hookSpecificOutput"]["additionalContext"])
+
+    def test_plugin_rules_only_without_claude_md_block(self):
+        home = self.dir / "home"
+        (home / ".claude").mkdir(parents=True)
+        env = {"CLAUDE_PLUGIN_ROOT": str(HERE), "HOME": str(home), "USERPROFILE": str(home)}
+        out = run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
+                                           "session_id": "p1", "cwd": str(self.dir / "empty")}, env)
+        self.assertIn("find_symbol", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+        (home / ".claude" / "CLAUDE.md").write_text("<!-- luxury-context:start -->\nrules\n", "utf-8")
+        self.assertEqual(run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
+                                                      "session_id": "p2", "cwd": str(self.dir / "empty")}, env), "")
+        self.assertEqual(run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
+                                                      "session_id": "p3", "cwd": str(self.dir / "empty")}), "")
 
     def test_session_end_saves(self):
         self.ev(hook_event_name="SessionEnd", reason="exit")

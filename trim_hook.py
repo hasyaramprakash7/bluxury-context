@@ -80,6 +80,13 @@ def main() -> None:
         new["stderr"] = shorten(stderr, log_path)
     out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new}}
     sys.stdout.buffer.write(json.dumps(out).encode("utf-8"))
+    try:  # for savings_report.py: what Claude would have read without the trim
+        with open(LOGS.parent / "stats.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"t": int(time.time()), "tool": "trimmer", "cwd": data.get("cwd", ""),
+                                 "used": len(new["stdout"]) + len(new.get("stderr") or ""),
+                                 "instead": len(stdout) + len(stderr)}) + "\n")
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":
