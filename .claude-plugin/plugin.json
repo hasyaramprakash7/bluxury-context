@@ -1,0 +1,28 @@
+{
+  "name": "luxury-context",
+  "version": "4.1.0",
+  "description": "Token saver for Claude Code: code tools that understand your project (exact references, call graph, rename, outlines, plain-English search), automatic handoff before every compact, and trimmed command output.",
+  "author": {
+    "name": "hasyaramprakash7"
+  },
+  "repository": "https://github.com/hasyaramprakash7/mcp",
+  "license": "MIT",
+  "keywords": [
+    "tokens",
+    "context",
+    "mcp",
+    "code-search",
+    "tree-sitter",
+    "handoff",
+    "compact"
+  ],
+  "network": {
+    "hosts": [
+      "pypi.org",
+      "files.pythonhosted.org",
+      "github.com",
+      "objects.githubusercontent.com",
+      "127.0.0.1"
+    ]
+  }
+}

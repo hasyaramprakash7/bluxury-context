@@ -58,7 +58,28 @@ downloaded on first use), plus a general syntax-tree walk that catches definitio
 
 ## Install
 
-Needs Python 3.11+. Ollama with `nomic-embed-text` is optional; without it, search is keyword-only.
+Needs Python 3.10+ on your PATH (`python3`, `python` or `py`). Ollama with `nomic-embed-text` is optional; without
+it, search is keyword-only.
+
+### Option A: Claude Code plugin (one line, every system)
+
+Inside Claude Code:
+```
+/plugin install luxury-context --marketplace hasyaramprakash7/mcp
+```
+(older Claude Code: `/plugin marketplace add hasyaramprakash7/mcp`, then `/plugin install luxury-context@luxury-context`)
+
+That's all. The first session builds a private Python environment for it in the plugin's data folder (about 10–60
+seconds, once); if the code tools show as not connected in that very first session, run `/mcp` → reconnect or start
+a new session. You get the code tools, the automatic handoff, the output trimmer and `/luxury-context:handoff`.
+Uninstall with `/plugin uninstall luxury-context`. Hooks run through Git Bash on Windows (which Claude Code uses).
+
+Optional, earlier auto-compact (a plugin can't change this setting for you): add
+`"env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "80"}` to `~/.claude/settings.json`.
+
+### Option B: installer script (also adds the auto-compact setting and the `CLAUDE.md` rules)
+
+Use A **or** B, not both (both would run every hook twice).
 
 Windows:
 ```
@@ -210,3 +231,7 @@ receives about 500–2,500 tokens of handoff, against re-explaining the task by 
 
 **Not measured yet:** the effect on a full week of usage. `usage_report.py "<session .jsonl>"` measures where a
 session's usage went, so you can compare before and after on your own sessions.
+
+## License
+
+MIT (see `LICENSE`). Free to use, change and share; keep the copyright notice.

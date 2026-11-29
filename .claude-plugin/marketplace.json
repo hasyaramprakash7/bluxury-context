@@ -1,0 +1,14 @@
+{
+  "name": "luxury-context",
+  "owner": {
+    "name": "hasyaramprakash7"
+  },
+  "plugins": [
+    {
+      "name": "luxury-context",
+      "source": "./",
+      "description": "Token saver for Claude Code: code tools that understand your project, automatic handoff, trimmed command output."
+    }
+  ],
+  "description": "Luxury Context: the token saver for Claude Code."
+}
