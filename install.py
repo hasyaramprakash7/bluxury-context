@@ -16,6 +16,9 @@ import json
 import shutil
 import subprocess
 import sys
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles default to cp1252
 import time
 from pathlib import Path
 
@@ -23,6 +26,9 @@ HERE = Path(__file__).resolve().parent
 CLAUDE = Path.home() / ".claude"
 SETTINGS = CLAUDE / "settings.json"
 PY = Path(sys.executable).as_posix()
+# the search server runs in the project's own venv when present (it has tree-sitter); hooks need only the stdlib
+_venv = HERE / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+SERVER_PY = _venv.as_posix() if _venv.exists() else PY
 MARK_START, MARK_END = "<!-- cheap-context:start -->", "<!-- cheap-context:end -->"
 
 
@@ -50,10 +56,10 @@ def install_mcp():
     claude = shutil.which("claude")
     if not claude:
         print(" ! 'claude' command not found: add the MCP server by hand:\n"
-              f'   claude mcp add --scope user cheap-context -- "{PY}" "{(HERE / "server.py").as_posix()}"')
+              f'   claude mcp add --scope user cheap-context -- "{SERVER_PY}" "{(HERE / "server.py").as_posix()}"')
         return
     subprocess.run([claude, "mcp", "remove", "--scope", "user", "cheap-context"], capture_output=True)
-    r = subprocess.run([claude, "mcp", "add", "--scope", "user", "cheap-context", "--", PY, str(HERE / "server.py")],
+    r = subprocess.run([claude, "mcp", "add", "--scope", "user", "cheap-context", "--", SERVER_PY, str(HERE / "server.py")],
                        capture_output=True, text=True)
     if r.returncode:
         print(" ! MCP add failed:", (r.stderr or r.stdout).strip())
@@ -110,7 +116,7 @@ def main(argv):
                 fn(folder)
             else:
                 print(" … building search index (first time can take a few minutes)")
-                subprocess.run([sys.executable, str(HERE / "server.py"), "--index", folder])
+                subprocess.run([SERVER_PY, str(HERE / "server.py"), "--index", folder])
     print("Done. Start a NEW Claude Code session so it loads the hook, the tool and the skill.")
 
 

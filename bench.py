@@ -70,20 +70,20 @@ def strip_name(doc: str, name: str) -> str:
 K = int(__import__("os").environ.get("BENCH_K", "6"))
 
 
-def returned_text(root, res, query, max_lines=40):
-    return "\n\n".join(f"── {r}:{s}-{e}\n{b}" for r, s, e, b in server.render(root, res, query, max_lines))
+def returned_text(ix, res, query, max_lines=40):
+    return "\n\n".join(f"── {r}:{s}-{e} [{y}]\n{b}" for r, s, e, y, b in server.render(ix, res, query, max_lines))
 
 
-def covers(root, res, rel, line, query, max_lines=40):
-    return any(r == rel and s <= line <= e for r, s, e, _ in server.render(root, res, query, max_lines))
+def covers(ix, res, rel, line, query, max_lines=40):
+    return any(r == rel and s <= line <= e for r, s, e, _, _ in server.render(ix, res, query, max_lines))
 
 
-def contains(root, res, rel, must, query, max_lines=40):
-    return any(r == rel and must in b for r, _, _, b in server.render(root, res, query, max_lines))
+def contains(ix, res, rel, must, query, max_lines=40):
+    return any(r == rel and must in b for r, _, _, _, b in server.render(ix, res, query, max_lines))
 
 
 def search_bench(roots: list[str], per_project=30, k=K):
-    total = {"q": 0, "hit": 0, "hit_kw": 0, "tok_tool": 0, "tok_file": 0}
+    total = {"q": 0, "hit": 0, "hit_kw": 0, "tok_tool": 0, "tok_file": 0, "sym": 0}
     for root_s in roots:
         ix = server.get_index(root_s)
         t0 = time.time()
@@ -92,7 +92,7 @@ def search_bench(roots: list[str], per_project=30, k=K):
             ix._worker.join()
         files = list(ix.files)
         qs = functions_with_docs(ix.root, files, per_project)
-        stats = {"q": 0, "hit": 0, "hit_kw": 0, "tok_tool": 0, "tok_file": 0, "ms": 0}
+        stats = {"q": 0, "hit": 0, "hit_kw": 0, "tok_tool": 0, "tok_file": 0, "ms": 0, "sym": 0}
         for q in qs:
             query = strip_name(q["doc"], q["name"])
             t = time.time()
@@ -102,20 +102,24 @@ def search_bench(roots: list[str], per_project=30, k=K):
             res_kw = ix.search(query, k)
             ix.embedding_ok = True
             stats["q"] += 1
-            stats["hit"] += covers(ix.root, res, q["file"], q["line"], query)
-            stats["hit_kw"] += covers(ix.root, res_kw, q["file"], q["line"], query)
-            stats["tok_tool"] += len(returned_text(ix.root, res, query)) // TOK
+            stats["hit"] += covers(ix, res, q["file"], q["line"], query)
+            stats["hit_kw"] += covers(ix, res_kw, q["file"], q["line"], query)
+            stats["tok_tool"] += len(returned_text(ix, res, query)) // TOK
             stats["tok_file"] += len((ix.root / q["file"]).read_text("utf-8", errors="replace")) // TOK
+            hits = ix.find_symbol(q["name"])  # exact lookup when the name is known
+            stats["sym"] += any(r == q["file"] and s["start"] <= q["line"] <= s["end"] for r, s in hits[:5])
         n = max(stats["q"], 1)
         print(f"\n{ix.root.name}: {len(files)} files, {ix.status()['chunks']} chunks, indexed in {time.time() - t0:.0f}s")
         print(f"  questions {stats['q']} | found (hybrid) {stats['hit']}/{n} = {stats['hit'] / n:.0%}"
               f" | keyword-only {stats['hit_kw']}/{n} = {stats['hit_kw'] / n:.0%}")
+        print(f"  find_symbol(name) exact: {stats['sym']}/{n} = {stats['sym'] / n:.0%}")
         print(f"  tokens per question: search_code {stats['tok_tool'] // n:,} vs whole file {stats['tok_file'] // n:,}"
               f" | avg search time {stats['ms'] / n:.0f} ms")
         for key in total:
             total[key] += stats[key]
     n = max(total["q"], 1)
     print(f"\nALL: {total['q']} questions | found {total['hit'] / n:.0%} (keyword-only {total['hit_kw'] / n:.0%})"
+          f" | find_symbol exact {total['sym'] / n:.0%}"
           f" | tokens {total['tok_tool'] // n:,} vs {total['tok_file'] // n:,} per question"
           f" = {1 - total['tok_tool'] / max(total['tok_file'], 1):.0%} fewer")
 
@@ -132,11 +136,11 @@ def questions_bench(root_s: str, qfile: str, k=K):
         ix.embedding_ok = False
         res_kw = ix.search(q["q"], k)
         ix.embedding_ok = True
-        ok = contains(ix.root, res, q["file"], q["must"], q["q"])
-        ok_kw = contains(ix.root, res_kw, q["file"], q["must"], q["q"])
+        ok = contains(ix, res, q["file"], q["must"], q["q"])
+        ok_kw = contains(ix, res_kw, q["file"], q["must"], q["q"])
         hit += ok
         hit_kw += ok_kw
-        tool += len(returned_text(ix.root, res, q["q"])) // TOK
+        tool += len(returned_text(ix, res, q["q"])) // TOK
         whole += len((ix.root / q["file"]).read_text("utf-8", errors="replace")) // TOK
         print(f"  {'✓' if ok else '✗'} {'(kw ✓)' if ok_kw else '(kw ✗)'} {q['q']}")
     n = len(qs)
