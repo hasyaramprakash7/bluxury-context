@@ -1,4 +1,4 @@
-"""Installs luxury-context into Claude Code (user level, all projects). Safe to run again.
+"""Installs bluxury-context into Claude Code (user level, all projects). Safe to run again.
 
   py -3.11 install.py                      install everything
   py -3.11 install.py --compact-at 75      auto-compact when the context is 75% full (default 80; 0 = Claude's default)
@@ -8,7 +8,7 @@
 What it changes (uninstall.py undoes all of it):
   ~/.claude/settings.json      + hooks: output trimmer (PostToolUse) and automatic handoff (PreCompact, PostCompact,
                                  SessionStart, SessionEnd); env CLAUDE_AUTOCOMPACT_PCT_OVERRIDE — backed up first
-  ~/.claude.json (via CLI)     + MCP server "luxury-context" (repo_map, outline, find_symbol, find_references, search_code)
+  ~/.claude.json (via CLI)     + MCP server "bluxury-context" (repo_map, outline, find_symbol, find_references, search_code)
   ~/.claude/skills/handoff/    + the /handoff skill (a hand-written handoff, when you want one)
   ~/.claude/CLAUDE.md          + a short "saving tokens" block between markers
 An older "cheap-context" install is removed on the way.
@@ -32,9 +32,10 @@ PY = Path(sys.executable).as_posix()
 # the MCP server runs in the project's own venv when present (it has tree-sitter); hooks need only the stdlib
 _venv = HERE / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 SERVER_PY = _venv.as_posix() if _venv.exists() else PY
-NAME = "luxury-context"
-MARKS = [("<!-- luxury-context:start -->", "<!-- luxury-context:end -->"),
-         ("<!-- cheap-context:start -->", "<!-- cheap-context:end -->")]  # second: the old name
+NAME = "bluxury-context"
+MARKS = [("<!-- bluxury-context:start -->", "<!-- bluxury-context:end -->"),
+         ("<!-- luxury-context:start -->", "<!-- luxury-context:end -->"),  # older names
+         ("<!-- cheap-context:start -->", "<!-- cheap-context:end -->")]
 OURS = ("trim_hook.py", "handoff_hook.py")
 HANDOFF_EVENTS = {"PreCompact": "", "PostCompact": "", "SessionStart": "", "SessionEnd": ""}
 COMPACT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
@@ -92,7 +93,7 @@ def install_mcp():
         print(" ! 'claude' command not found: add the MCP server by hand:\n"
               f'   claude mcp add --scope user {NAME} -- "{SERVER_PY}" "{(HERE / "server.py").as_posix()}"')
         return
-    for old in (NAME, "cheap-context"):
+    for old in (NAME, "luxury-context", "cheap-context"):
         subprocess.run([claude, "mcp", "remove", "--scope", "user", old], capture_output=True)
     r = subprocess.run([claude, "mcp", "add", "--scope", "user", NAME, "--", SERVER_PY, str(HERE / "server.py")],
                        capture_output=True, text=True)
@@ -143,9 +144,10 @@ def arg(argv, flag):
 
 
 def migrate_data():
-    """Older versions kept indexes in %LOCALAPPDATA%; the desktop app redirects that folder, so use ~/.luxury-context."""
+    """Older versions kept indexes in %LOCALAPPDATA%; the desktop app redirects that folder, so use ~/.bluxury-context."""
     import os
-    new = Path(os.environ.get("LUXURY_CONTEXT_HOME") or Path.home() / ".luxury-context")
+    import home
+    new = home.store()
     local = os.environ.get("LOCALAPPDATA")
     for old in ([Path(local) / NAME, Path(local) / "cheap-context"] if local else []):
         if old.is_dir() and not new.exists():

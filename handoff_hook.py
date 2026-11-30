@@ -9,8 +9,8 @@ One script, four hook events (installed by install.py):
   SessionEnd     closing a chat also saves a handoff.
 
 Facts are read from the transcript file, not written by a model, so they cost nothing and can't be misremembered.
-Handoffs live in ~/.luxury-context/handoffs/<folder hash>/ (latest.md + dated history, newest 30 kept).
-LUXURY_CONTEXT_HANDOFF=0 turns it off; LUXURY_CONTEXT_HANDOFF_DAYS (default 3) is how old a handoff may be and
+Handoffs live in ~/.bluxury-context/handoffs/<folder hash>/ (latest.md + dated history, newest 30 kept).
+BLUXURY_CONTEXT_HANDOFF=0 turns it off; BLUXURY_CONTEXT_HANDOFF_DAYS (default 3) is how old a handoff may be and
 still be offered to a new chat.
 """
 from __future__ import annotations
@@ -23,8 +23,10 @@ import sys
 import time
 from pathlib import Path
 
-STORE = Path(os.environ.get("LUXURY_CONTEXT_HOME") or Path.home() / ".luxury-context") / "handoffs"
-MAX_DAYS = float(os.environ.get("LUXURY_CONTEXT_HANDOFF_DAYS", "3"))
+import home  # noqa: E402
+
+STORE = home.store() / "handoffs"
+MAX_DAYS = float(os.environ.get("BLUXURY_CONTEXT_HANDOFF_DAYS", "3"))
 KEEP = 30
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash", "PowerShell"}
@@ -216,7 +218,7 @@ def one_line(p: Path) -> str:
         (f" — files: {', '.join(Path(x).name for x in files)}" if files else "") + f"  [{p}]"
 
 
-RULES = ("Token-saving tools (luxury-context) are available. Before reading a big file, use outline (its functions "
+RULES = ("Token-saving tools (bluxury-context) are available. Before reading a big file, use outline (its functions "
          "with line numbers) or find_symbol (one function by name), then Read only the lines you need. For "
          "questions across files use find_references (real uses, through imports) and call_graph; repo_map for "
          "an overview; search_code when you don't know the name. rename_symbol / replace_symbol / insert_code "
@@ -225,10 +227,11 @@ RULES = ("Token-saving tools (luxury-context) are available. Before reading a bi
 
 def wants_rules() -> bool:
     """The short tool rules, for plugin installs only: the installer script puts them in ~/.claude/CLAUDE.md."""
-    if not os.environ.get("CLAUDE_PLUGIN_ROOT") or os.environ.get("LUXURY_CONTEXT_RULES") == "0":
+    if not os.environ.get("CLAUDE_PLUGIN_ROOT") or os.environ.get("BLUXURY_CONTEXT_RULES") == "0":
         return False
     try:
-        return "luxury-context:start" not in (Path.home() / ".claude" / "CLAUDE.md").read_text("utf-8", errors="replace")
+        text = (Path.home() / ".claude" / "CLAUDE.md").read_text("utf-8", errors="replace")
+        return "bluxury-context:start" not in text and "<!-- luxury-context:start" not in text
     except OSError:
         return True
 
@@ -238,7 +241,7 @@ def context(text: str) -> None:
 
 
 def main():
-    if os.environ.get("LUXURY_CONTEXT_HANDOFF", "1") == "0":
+    if os.environ.get("BLUXURY_CONTEXT_HANDOFF", "1") == "0":
         return
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace") or "{}")
@@ -274,7 +277,7 @@ def main():
                 f = json.loads(pending.read_text("utf-8"))
                 f["summary"] = ""  # the new summary is already in the context
                 pending.unlink(missing_ok=True)
-                parts.append("Hard facts saved automatically just before this compact (luxury-context). They "
+                parts.append("Hard facts saved automatically just before this compact (bluxury-context). They "
                              "complement the summary above; trust them for exact file names, commits and the task "
                              "list.\n\n" + render(f))
         elif source in ("startup", "clear"):
@@ -282,7 +285,7 @@ def main():
             if recent:
                 _, newest, _ = recent[0]
                 text = ("Handoff from the previous Claude Code session in this folder, saved automatically "
-                        "(luxury-context). If the user's request continues that work, carry on from it without "
+                        "(bluxury-context). If the user's request continues that work, carry on from it without "
                         "asking them to repeat anything; if it is a new task, ignore it.\n\n"
                         + clip(newest.read_text("utf-8", errors="replace"), 7000))
                 if len(recent) > 1:
@@ -298,4 +301,4 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:  # a hook must never break the session
-        print(f"luxury-context handoff hook: {e}", file=sys.stderr)
+        print(f"bluxury-context handoff hook: {e}", file=sys.stderr)

@@ -1,4 +1,4 @@
-"""Code understanding for luxury-context: which definition a name really means.
+"""Code understanding for bluxury-context: which definition a name really means.
 
 Text search finds every place a word appears. This module reads the syntax tree instead:
   - occurrences: every identifier in a file (never comments or strings), with its role
@@ -294,7 +294,7 @@ def parse_imports(rel: str, text: str, lang: str) -> dict:
 
 # ------------------------------------------------------------------ the project model
 class Model:
-    """Lazily parsed occurrences and imports for an Index (luxury-context server), cached by file mtime."""
+    """Lazily parsed occurrences and imports for an Index (bluxury-context server), cached by file mtime."""
 
     def __init__(self, idx, lang_of, read_bytes):
         self.idx = idx

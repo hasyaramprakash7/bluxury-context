@@ -3,7 +3,7 @@
   .venv/Scripts/python -m unittest discover -s tests -v      (Windows)
   .venv/bin/python -m unittest discover -s tests -v          (macOS / Linux)
 
-Uses a temporary LUXURY_CONTEXT_HOME, so your real indexes and handoffs are never touched.
+Uses a temporary BLUXURY_CONTEXT_HOME, so your real indexes and handoffs are never touched.
 Ollama is not needed (embeddings are switched off here; search runs keyword-only).
 """
 from __future__ import annotations
@@ -17,9 +17,9 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
-HOME = tempfile.mkdtemp(prefix="luxury-home-")
-os.environ["LUXURY_CONTEXT_HOME"] = HOME
-os.environ["LUXURY_CONTEXT_OLLAMA"] = "http://127.0.0.1:9"  # nothing listens there: keyword-only search
+HOME = tempfile.mkdtemp(prefix="bluxury-home-")
+os.environ["BLUXURY_CONTEXT_HOME"] = HOME
+os.environ["BLUXURY_CONTEXT_OLLAMA"] = "http://127.0.0.1:9"  # nothing listens there: keyword-only search
 sys.path.insert(0, str(HERE))
 from mcp_client import MCPClient  # noqa: E402
 
@@ -71,20 +71,20 @@ func (s *Server) Start() error {
 	return nil
 }
 ''',
-    "README.md": "# Shop\nA tiny shop used by the luxury-context tests.\n",
+    "README.md": "# Shop\nA tiny shop used by the bluxury-context tests.\n",
 }
 
 
 class Tools(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = Path(tempfile.mkdtemp(prefix="luxury-proj-"))
+        cls.root = Path(tempfile.mkdtemp(prefix="bluxury-proj-"))
         for rel, text in FILES.items():
             p = cls.root / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text, "utf-8")
         cls.c = MCPClient([sys.executable, str(HERE / "server.py")], cwd=str(cls.root),
-                          env={"LUXURY_CONTEXT_ROOT": str(cls.root)})
+                          env={"BLUXURY_CONTEXT_ROOT": str(cls.root)})
 
     @classmethod
     def tearDownClass(cls):
@@ -208,13 +208,13 @@ class Understanding(unittest.TestCase):
     """find_references / call_graph / rename know which definition a name means (v4)."""
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="luxury-sem-"))
+        self.root = Path(tempfile.mkdtemp(prefix="bluxury-sem-"))
         for rel, text in SEM_FILES.items():
             p = self.root / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text, "utf-8")
         self.c = MCPClient([sys.executable, str(HERE / "server.py")], cwd=str(self.root),
-                           env={"LUXURY_CONTEXT_ROOT": str(self.root)})
+                           env={"BLUXURY_CONTEXT_ROOT": str(self.root)})
 
     def tearDown(self):
         self.c.close()
@@ -303,7 +303,7 @@ def run_hook(script: str, data: dict, env: dict | None = None) -> str:
 
 class Hooks(unittest.TestCase):
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp(prefix="luxury-hook-"))
+        self.dir = Path(tempfile.mkdtemp(prefix="bluxury-hook-"))
         self.cwd = str(self.dir / "proj")
         self.transcript = self.dir / "t.jsonl"
         recs = [
@@ -361,7 +361,7 @@ class Hooks(unittest.TestCase):
         out = run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
                                            "session_id": "p1", "cwd": str(self.dir / "empty")}, env)
         self.assertIn("find_symbol", json.loads(out)["hookSpecificOutput"]["additionalContext"])
-        (home / ".claude" / "CLAUDE.md").write_text("<!-- luxury-context:start -->\nrules\n", "utf-8")
+        (home / ".claude" / "CLAUDE.md").write_text("<!-- bluxury-context:start -->\nrules\n", "utf-8")
         self.assertEqual(run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
                                                       "session_id": "p2", "cwd": str(self.dir / "empty")}, env), "")
         self.assertEqual(run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
@@ -375,7 +375,7 @@ class Hooks(unittest.TestCase):
     def test_off_switch_and_subagents(self):
         self.ev(hook_event_name="SessionEnd")
         self.assertEqual(run_hook("handoff_hook.py", {"hook_event_name": "SessionStart", "source": "startup",
-                                                      "cwd": self.cwd}, {"LUXURY_CONTEXT_HANDOFF": "0"}), "")
+                                                      "cwd": self.cwd}, {"BLUXURY_CONTEXT_HANDOFF": "0"}), "")
         self.assertEqual(self.ev(hook_event_name="SessionStart", source="startup", agent_id="sub1"), "")
 
     def test_trimmer_keeps_errors(self):

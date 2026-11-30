@@ -1,4 +1,4 @@
-"""luxury-context: a local MCP server that lets an AI coding agent read only the code it needs.
+"""bluxury-context: a local MCP server that lets an AI coding agent read only the code it needs.
 
 Tools
   repo_map         ranked map of the project's most important files and symbols (PageRank), within a token budget
@@ -15,7 +15,7 @@ Tools
 Parsing: tree-sitter (tree-sitter-language-pack, 300+ languages, grammars downloaded on first use). Without it:
 Python's built-in ast for .py files and fixed line windows for everything else. Embeddings: Ollama
 nomic-embed-text when it is running, otherwise keyword search only. MCP over stdio, newline-delimited JSON-RPC.
-The index lives in ~/.luxury-context (or $LUXURY_CONTEXT_HOME), never inside your project.
+The index lives in ~/.bluxury-context (or $BLUXURY_CONTEXT_HOME), never inside your project.
 """
 from __future__ import annotations
 
@@ -34,16 +34,18 @@ import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "4.2.0"
+VERSION = "4.3.0"
 INDEX_FORMAT = 6
-OLLAMA = os.environ.get("LUXURY_CONTEXT_OLLAMA", "http://127.0.0.1:11434")
-EMBED_MODEL = os.environ.get("LUXURY_CONTEXT_EMBED_MODEL", "nomic-embed-text")
-STORE = Path(os.environ.get("LUXURY_CONTEXT_HOME") or Path.home() / ".luxury-context")
+OLLAMA = os.environ.get("BLUXURY_CONTEXT_OLLAMA", "http://127.0.0.1:11434")
+EMBED_MODEL = os.environ.get("BLUXURY_CONTEXT_EMBED_MODEL", "nomic-embed-text")
+import home  # noqa: E402
+
+STORE = home.store()
 WINDOW, OVERLAP, MAX_SYMBOL_CHUNK = 60, 10, 150
 MAX_FILE_BYTES, MAX_FILES = 400_000, 8000
-VEC_WEIGHT = float(os.environ.get("LUXURY_CONTEXT_VEC_WEIGHT", "0.35"))
-ADAPTIVE = os.environ.get("LUXURY_CONTEXT_ADAPTIVE", "1") != "0"
-DATA_WEIGHT = float(os.environ.get("LUXURY_CONTEXT_DATA_WEIGHT", "0.8"))
+VEC_WEIGHT = float(os.environ.get("BLUXURY_CONTEXT_VEC_WEIGHT", "0.35"))
+ADAPTIVE = os.environ.get("BLUXURY_CONTEXT_ADAPTIVE", "1") != "0"
+DATA_WEIGHT = float(os.environ.get("BLUXURY_CONTEXT_DATA_WEIGHT", "0.8"))
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", ".venv", "venv", "env", "__pycache__", ".next", ".nuxt",
              ".vite", "coverage", ".mypy_cache", ".pytest_cache", ".ruff_cache", "target", "out", "bin", "obj",
              ".idea", ".vscode", ".gradle", "Pods", "vendor", ".dart_tool", ".terraform"}
@@ -75,7 +77,7 @@ except Exception:  # noqa: BLE001
 
 
 def log(*a):
-    print("[luxury-context]", *a, file=sys.stderr, flush=True)
+    print("[bluxury-context]", *a, file=sys.stderr, flush=True)
 
 
 # ------------------------------------------------------------------ text helpers
@@ -496,9 +498,11 @@ class Index:
         return out
 
     def _ignore_patterns(self) -> list[re.Pattern]:
-        """.luxuryignore: one glob per line (e.g. templates/catalog/** or *.generated.ts)."""
+        """.bluxuryignore: one glob per line (e.g. templates/catalog/** or *.generated.ts)."""
         pats = []
-        f = self.root / ".luxuryignore"
+        f = self.root / ".bluxuryignore"
+        if not f.exists():
+            f = self.root / ".luxuryignore"  # the name before the rename
         if f.exists():
             for line in f.read_text("utf-8", errors="replace").splitlines():
                 line = line.strip()
@@ -810,7 +814,7 @@ INDEXES: dict[str, Index] = {}
 
 
 def get_index(root: str | None) -> Index:
-    r = Path(root or os.environ.get("LUXURY_CONTEXT_ROOT") or os.getcwd()).resolve()
+    r = Path(root or os.environ.get("BLUXURY_CONTEXT_ROOT") or os.getcwd()).resolve()
     key = str(r).lower()
     if key not in INDEXES:
         INDEXES[key] = Index(r)
@@ -1393,7 +1397,7 @@ def record_stats(tool: str, args: dict, text: str):
     """One line per tool call: characters returned, and — only where it is clear — what Claude would otherwise
     have read: the whole file(s) for find_symbol / outline of a file, the top result's file for search_code.
     Other tools are counted without claiming a saving."""
-    if os.environ.get("LUXURY_CONTEXT_STATS") == "0":
+    if os.environ.get("BLUXURY_CONTEXT_STATS") == "0":
         return
     try:
         idx = get_index(args.get("root"))
@@ -1440,7 +1444,7 @@ def main():
         try:
             if method == "initialize":
                 reply(mid, {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
-                            "capabilities": {"tools": {}}, "serverInfo": {"name": "luxury-context", "version": VERSION}})
+                            "capabilities": {"tools": {}}, "serverInfo": {"name": "bluxury-context", "version": VERSION}})
             elif method == "ping":
                 reply(mid, {})
             elif method == "tools/list":

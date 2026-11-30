@@ -9,7 +9,7 @@ at the line level: precision (how many reported places are real), recall (how ma
   v3 text match   find_references before v4 (every line with the word)
   v4 syntax       find_references now (syntax tree + imports; exact + likely)
   Serena          find_referencing_symbols (its own language servers), when --serena is given
-Set LUXURY_CONTEXT_LSP_PYTHON / LUXURY_CONTEXT_LSP_TS if the servers are not on PATH. Serena writes a .serena/
+Set BLUXURY_CONTEXT_LSP_PYTHON / BLUXURY_CONTEXT_LSP_TS if the servers are not on PATH. Serena writes a .serena/
 folder into each project: run this on copies.
 """
 from __future__ import annotations

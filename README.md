@@ -1,17 +1,17 @@
-<p align="center"><img src=".claude-plugin/icon.png" width="128" alt="Luxury Context logo"></p>
+<p align="center"><img src=".claude-plugin/icon.png" width="128" alt="BLuxury Context logo"></p>
 
-# Luxury Context
+# BLuxury Context
 
 **The token saver for Claude Code.** Claude reads only the code it needs, understands how your project fits
 together, and long chats continue without losing the thread.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests](https://github.com/hasyaramprakash7/luxury-context/actions/workflows/test.yml/badge.svg)](https://github.com/hasyaramprakash7/luxury-context/actions/workflows/test.yml)
+[![Tests](https://github.com/hasyaramprakash7/bluxury-context/actions/workflows/test.yml/badge.svg)](https://github.com/hasyaramprakash7/bluxury-context/actions/workflows/test.yml)
 ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-d97757)
 ![Windows · macOS · Linux](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-supported-blue)
 
 ```
-/plugin install luxury-context --marketplace hasyaramprakash7/luxury-context
+/plugin install bluxury-context --marketplace hasyaramprakash7/bluxury-context
 ```
 
 Free and open source (MIT). Runs entirely on your own machine: no account, no API key, no code sent anywhere.
@@ -32,7 +32,7 @@ Every message you send makes Claude re-read the whole conversation so far. What 
 whole files read to find one function, long test and build logs, and the same explanations repeated after a
 compact or in a new chat. That's where your usage limit goes.
 
-Luxury Context cuts all three:
+BLuxury Context cuts all three:
 
 1. **Code tools that understand your project.** Instead of reading a 900-line file, Claude asks for the one
    function it needs, an outline of the file, or a map of the project. It can see who really calls a function
@@ -54,12 +54,12 @@ You need Claude Code and Python 3.10 or newer (`python3`, `python` or `py` on yo
 
 Inside Claude Code:
 ```
-/plugin install luxury-context --marketplace hasyaramprakash7/luxury-context
+/plugin install bluxury-context --marketplace hasyaramprakash7/bluxury-context
 ```
 On Claude Code older than 2.1.275, use two steps instead:
 ```
-/plugin marketplace add hasyaramprakash7/luxury-context
-/plugin install luxury-context@luxury-context
+/plugin marketplace add hasyaramprakash7/bluxury-context
+/plugin install bluxury-context@bluxury-context
 ```
 The first session sets up a private Python environment for the plugin (10–60 seconds, once, never touching your
 system Python). If the code tools show as not connected in that very first session, run `/mcp` and reconnect, or
@@ -80,8 +80,8 @@ This also sets the earlier auto-compact and adds short token-saving rules to `~/
 B, not both (both would run every hook twice).
 
 ```
-git clone https://github.com/hasyaramprakash7/luxury-context
-cd luxury-context
+git clone https://github.com/hasyaramprakash7/bluxury-context
+cd bluxury-context
 ```
 Windows:
 ```
@@ -122,14 +122,14 @@ Just ask Claude. Some examples of what happens behind the scenes:
 | Running a long build or test | the trimmer keeps the start, the end and every error line | thousands of lines of log |
 | Coming back the next day | the handoff: requests, tasks, files, commits | explaining everything again |
 
-Also available: `/luxury-context:handoff` writes a hand-written `HANDOFF.md` with decisions and gotchas, for when
+Also available: `/bluxury-context:handoff` writes a hand-written `HANDOFF.md` with decisions and gotchas, for when
 you want more than the automatic one.
 
 Tips:
 - Start a **new chat for each new task**. The handoff carries the important facts over, and a short chat costs
   much less per message than a long one.
 - Add `# full` at the end of a command when you really need its complete output.
-- Add a `.luxuryignore` file (one pattern per line, like `.gitignore`) to skip generated folders.
+- Add a `.bluxuryignore` file (one pattern per line, like `.gitignore`) to skip generated folders.
 
 ## The tools
 
@@ -147,7 +147,7 @@ Tips:
 | `index_status` | What is indexed, which languages and parsers |
 
 The index updates itself when files change, and only changed files are parsed again. It is stored in
-`~/.luxury-context` (or `$LUXURY_CONTEXT_HOME`), never inside your project.
+`~/.bluxury-context` (or `$BLUXURY_CONTEXT_HOME`), never inside your project.
 
 ## Benchmarks
 
@@ -160,7 +160,7 @@ re-run on your own code: `bench.py`, `bench_vs.py`, `bench_refs.py`.
 The answer sits in a known function; "found" means the returned code contains it. Baseline: Claude reading the
 whole file that holds it.
 
-| Test | Reading the file | **Luxury Context** |
+| Test | Reading the file | **BLuxury Context** |
 |---|---|---|
 | 60 automatic questions (from the code's own comments, name removed): found | — | **100%** |
 | tokens per question | 7,695 | **1,656 (78% fewer)** |
@@ -179,18 +179,18 @@ JavaScript/TypeScript), with every file that mentions the name opened. 80 functi
 
 | | Correct places | Places found | **Perfect answers** | Time per call |
 |---|---|---|---|---|
-| Plain text search (Luxury Context v3) | 15–79% | 99–100% | 52/80 | 3–10 ms |
-| **Luxury Context v4** | **99–100%** | **94–100%** | **76/80** | 49–170 ms |
+| Plain text search (BLuxury Context v3) | 15–79% | 99–100% | 52/80 | 3–10 ms |
+| **BLuxury Context v4** | **99–100%** | **94–100%** | **76/80** | 49–170 ms |
 | Serena 2.1.0 (language servers) | 100% | 20–88% | 51/80 | 225–354 ms |
 
-By project: JavaScript Worker, Luxury Context 40/40 perfect and Serena 14/40; Python app, Luxury Context 36/40
+By project: JavaScript Worker, BLuxury Context 40/40 perfect and Serena 14/40; Python app, BLuxury Context 36/40
 and Serena 37/40.
 
 ### 3. Everyday lookups vs Serena (`bench_vs.py`)
 
 Both called over MCP the way Claude Code calls them, default settings, the same 80 functions.
 
-| | **Luxury Context** | Serena 2.1.0 |
+| | **BLuxury Context** | Serena 2.1.0 |
 |---|---|---|
 | Find a function by name: found | **80/80** | **80/80** |
 | tokens per answer (Worker / app) | **109 / 377** | 154 / 440 |
@@ -225,23 +225,23 @@ A new chat receives about 500–2,500 tokens of handoff instead of you re-explai
 ### What the numbers don't show (honest limits)
 
 - **Python with complex types:** Serena has a full type checker and is slightly more exact there (37 vs 36 of 40).
-  Luxury Context works out simple types (`x = Foo()`, `-> Foo`, `self.x = Foo()`) but not values returned through
+  BLuxury Context works out simple types (`x = Foo()`, `-> Foo`, `self.x = Foo()`) but not values returned through
   libraries, and it deliberately doesn't guess very common method names (`.wait()`, `.start()`) on objects of
   unknown type. Use `engine="lsp"` when you need the type checker's answer.
 - **Why Serena scored low on the Worker:** that project has no `jsconfig.json`, so Serena's TypeScript server only
-  searched the open file. Luxury Context reads the imports itself and doesn't need one.
+  searched the open file. BLuxury Context reads the imports itself and doesn't need one.
 - **Vague plain-English questions** still miss about 1 in 3; Claude then falls back to its normal search. Exact
   names (`find_symbol`, `outline`) are always exact.
 - **Framework wiring** (which URL calls which view, dependency injection) isn't understood.
 - **A whole real chat, before vs after:** one long real coding chat (a WhatsApp business app feature, made before
-  Luxury Context was installed) produced about 218,000 tokens of tool output. Of that, 25,458 tokens were 9
+  BLuxury Context was installed) produced about 218,000 tokens of tool output. Of that, 25,458 tokens were 9
   whole-file reads (about 20,000 fewer with `outline`/`find_symbol` at the measured rate) and 54,895 tokens were
   25 long command outputs (the trimmer cuts 19–83% of such output). That's roughly **15–25% less tool output** for
   that chat. Talking, planning and short commands aren't reduced at all, so mostly-conversation chats save little.
 
 ### Measure your own savings
 
-Luxury Context counts what it saves while you use it (sizes only, no code), in `~/.luxury-context/stats.jsonl`:
+BLuxury Context counts what it saves while you use it (sizes only, no code), in `~/.bluxury-context/stats.jsonl`:
 ```
 python savings_report.py --days 7
 ```
@@ -273,7 +273,7 @@ long chat ──► context 80% full ──► PreCompact: facts saved from the 
 chat closed ──► SessionEnd: handoff saved
 new chat ──► SessionStart: the newest handoff in full, plus a list of the other recent chats in that folder
 ```
-Handoffs are kept per folder in `~/.luxury-context/handoffs/`. Work done on another project from this folder is
+Handoffs are kept per folder in `~/.bluxury-context/handoffs/`. Work done on another project from this folder is
 saved under that project too. Claude Code can't open a new chat window by itself, so after a compact the chat
 simply continues in the same window.
 
@@ -290,19 +290,19 @@ simply continues in the same window.
 
 | Setting | Effect |
 |---|---|
-| `LUXURY_CONTEXT_HANDOFF=0` | handoff off |
-| `LUXURY_CONTEXT_HANDOFF_DAYS` | how old a handoff may be and still be offered to a new chat (default 3) |
-| `LUXURY_CONTEXT_TRIM=0` | output trimmer off |
-| `LUXURY_CONTEXT_STATS=0` | stop recording savings |
-| `LUXURY_CONTEXT_RULES=0` | no tool note at chat start (plugin) |
+| `BLUXURY_CONTEXT_HANDOFF=0` | handoff off |
+| `BLUXURY_CONTEXT_HANDOFF_DAYS` | how old a handoff may be and still be offered to a new chat (default 3) |
+| `BLUXURY_CONTEXT_TRIM=0` | output trimmer off |
+| `BLUXURY_CONTEXT_STATS=0` | stop recording savings |
+| `BLUXURY_CONTEXT_RULES=0` | no tool note at chat start (plugin) |
 | `# full` at the end of a command | that command's output untrimmed |
-| `LUXURY_CONTEXT_HOME` | where indexes and handoffs are stored (default `~/.luxury-context`) |
-| `LUXURY_CONTEXT_OLLAMA`, `LUXURY_CONTEXT_EMBED_MODEL` | Ollama address and embedding model |
-| `LUXURY_CONTEXT_LSP_PYTHON`, `LUXURY_CONTEXT_LSP_TS`, … | language server command for `engine="lsp"` |
+| `BLUXURY_CONTEXT_HOME` | where indexes and handoffs are stored (default `~/.bluxury-context`) |
+| `BLUXURY_CONTEXT_OLLAMA`, `BLUXURY_CONTEXT_EMBED_MODEL` | Ollama address and embedding model |
+| `BLUXURY_CONTEXT_LSP_PYTHON`, `BLUXURY_CONTEXT_LSP_TS`, … | language server command for `engine="lsp"` |
 
 ## Privacy
 
-Everything runs locally. Your code, indexes and handoffs stay in `~/.luxury-context` on your machine. The only
+Everything runs locally. Your code, indexes and handoffs stay in `~/.bluxury-context` on your machine. The only
 network use is installing the Python packages (PyPI), downloading language grammars on first use (GitHub), and,
 if you use it, your own local Ollama.
 

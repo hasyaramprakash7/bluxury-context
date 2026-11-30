@@ -1,11 +1,11 @@
 {
-  "name": "luxury-context",
-  "version": "4.2.2",
+  "name": "bluxury-context",
+  "version": "4.3.0",
   "description": "Token saver for Claude Code: code tools that understand your project (exact references, call graph, rename, outlines, plain-English search), automatic handoff before every compact, and trimmed command output.",
   "author": {
     "name": "hasyaramprakash7"
   },
-  "repository": "https://github.com/hasyaramprakash7/luxury-context",
+  "repository": "https://github.com/hasyaramprakash7/bluxury-context",
   "license": "MIT",
   "keywords": [
     "tokens",
@@ -26,5 +26,5 @@
     ]
   },
   "icon": ".claude-plugin/icon.png",
-  "displayName": "Luxury Context"
+  "displayName": "BLuxury Context"
 }

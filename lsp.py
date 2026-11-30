@@ -2,8 +2,8 @@
 
 Used by find_references(engine="lsp") and by bench_refs.py as the answer key. Nothing here is needed for the
 normal syntax-tree mode. A server is found on PATH, or set it yourself:
-  LUXURY_CONTEXT_LSP_PYTHON="C:/path/pyright-langserver.exe --stdio"
-  LUXURY_CONTEXT_LSP_TS="C:/path/typescript-language-server.cmd --stdio"
+  BLUXURY_CONTEXT_LSP_PYTHON="C:/path/pyright-langserver.exe --stdio"
+  BLUXURY_CONTEXT_LSP_TS="C:/path/typescript-language-server.cmd --stdio"
 Servers stay running between calls (the first call pays the start-up and project analysis).
 """
 from __future__ import annotations
@@ -54,7 +54,7 @@ def language_id(rel: str) -> str:
 
 
 def command(key: str) -> list[str] | None:
-    env = os.environ.get(f"LUXURY_CONTEXT_LSP_{key.upper()}")
+    env = os.environ.get(f"BLUXURY_CONTEXT_LSP_{key.upper()}")
     if env:
         parts = shlex.split(env, posix=os.name != "nt")
         return [p.strip('"') for p in parts]
@@ -181,7 +181,7 @@ def client_for(root: Path, rel: str) -> "Client | str":
     cmd = command(key)
     if not cmd:
         names = ", ".join(c[0] for c in LANGS[key][2])
-        return (f"No language server found for {key} ({names}). Install one, or set LUXURY_CONTEXT_LSP_{key.upper()} "
+        return (f"No language server found for {key} ({names}). Install one, or set BLUXURY_CONTEXT_LSP_{key.upper()} "
                 f"to its command. The default engine (syntax) works without it.")
     with _lock:
         c = _servers.get((str(root), key))

@@ -1,11 +1,11 @@
-"""Starts the luxury-context MCP server for the Claude Code plugin, installing its packages on first use.
+"""Starts the bluxury-context MCP server for the Claude Code plugin, installing its packages on first use.
 
   python launch.py            run the MCP server (stdio)
   python launch.py --install  create the private environment now (what the first start does in the background)
   python launch.py --setup    the same, waiting for it, plus a <data>/venv/bin/python path on every system
 
 Uses only the standard library. The packages (tree-sitter for 300+ languages) go into a private virtual
-environment in the plugin's data folder ($CLAUDE_PLUGIN_DATA, else ~/.luxury-context/runtime), never into your
+environment in the plugin's data folder ($CLAUDE_PLUGIN_DATA, else ~/.bluxury-context/runtime), never into your
 system Python. Until that environment is ready, the server runs right away with what Python has built in
 (Python files fully understood, other languages searched as text), so Claude Code never waits on an install.
 """
@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("CLAUDE_PLUGIN_DATA") or Path.home() / ".luxury-context" / "runtime")
+DATA = Path(os.environ.get("CLAUDE_PLUGIN_DATA") or Path.home() / ".bluxury-context" / "runtime")
 VENV = DATA / "venv"
 REQ = HERE / "requirements.txt"
 TAG = hashlib.sha1(REQ.read_bytes()).hexdigest()[:12] if REQ.exists() else "none"
@@ -100,7 +100,7 @@ def main():
     if "--setup" in sys.argv:
         sys.exit(setup())
     if sys.version_info < (3, 10):
-        sys.stderr.write("luxury-context needs Python 3.10 or newer\n")
+        sys.stderr.write("bluxury-context needs Python 3.10 or newer\n")
         sys.exit(1)
     py = venv_python()
     if READY.exists() and py.exists():

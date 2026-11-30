@@ -1,4 +1,4 @@
-"""Head-to-head: luxury-context vs Serena (or any MCP server with the same kind of tools), over real MCP stdio,
+"""Head-to-head: bluxury-context vs Serena (or any MCP server with the same kind of tools), over real MCP stdio,
 on the same project, the same questions, with each tool's default settings.
 
   .venv/Scripts/python bench_vs.py <project> [<project> ...] --serena <path to serena(.exe)> [--n 40]
@@ -110,7 +110,7 @@ def bench_project(root: str, serena: str, n: int) -> dict:
     result = {"project": root_p.name, "files": len(ix.files), "questions": len(qs), "lux_index_s": lux_index_s}
     for side, cmd in (("luxury", lux_cmd), ("serena", ser_cmd)):
         t = time.time()
-        c = MCPClient(cmd, cwd=str(root_p), env={"LUXURY_CONTEXT_ROOT": str(root_p), "PYTHONIOENCODING": "utf-8"})
+        c = MCPClient(cmd, cwd=str(root_p), env={"BLUXURY_CONTEXT_ROOT": str(root_p), "PYTHONIOENCODING": "utf-8"})
         first = qs[0]
         warm = ("find_symbol", {"name": first["name"]}) if side == "luxury" else \
             ("find_symbol", {"name_path_pattern": first["name"], "include_body": True})
@@ -168,7 +168,7 @@ def main(argv):
         all_res.append(r)
         q = r["questions"]
         print(f"\n{r['project']}: {r['files']} files, {q} questions (luxury index build {r['lux_index_s']:.0f}s)")
-        print(f"  {'':22}{'luxury-context':>18}{'Serena':>18}")
+        print(f"  {'':22}{'bluxury-context':>18}{'Serena':>18}")
         for key, lab in (("cold_start_s", "cold start (s)"), ("find_hit", "find by name: found"),
                          ("find_tok", "  tokens / answer"), ("find_ms", "  ms / call"),
                          ("outline_hit", "file overview: listed"), ("outline_tok", "  tokens / answer"),

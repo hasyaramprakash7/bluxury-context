@@ -28,7 +28,7 @@ def main(argv):
         SETTINGS.write_text(json.dumps(s, indent=2), "utf-8")
         print(" ✓ trimmer and handoff hooks removed, auto-compact back to Claude's default")
     if shutil.which("claude"):
-        for name in (NAME, "cheap-context"):
+        for name in (NAME, "luxury-context", "cheap-context"):
             subprocess.run([shutil.which("claude"), "mcp", "remove", "--scope", "user", name], capture_output=True)
         print(" ✓ MCP server removed")
     shutil.rmtree(CLAUDE / "skills" / "handoff", ignore_errors=True)
@@ -39,7 +39,8 @@ def main(argv):
         print(" ✓ token-saving block removed from ~/.claude/CLAUDE.md")
     if "--index" in argv:
         import os
-        shutil.rmtree(Path(os.environ.get("LUXURY_CONTEXT_HOME") or Path.home() / ".luxury-context"), ignore_errors=True)
+        import home
+        shutil.rmtree(home.store(), ignore_errors=True)
         print(" ✓ search indexes and logs deleted")
     print("Done. Start a new Claude Code session for it to take effect.")
 
