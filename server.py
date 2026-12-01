@@ -34,7 +34,7 @@ import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "4.3.0"
+VERSION = "4.4.0"
 INDEX_FORMAT = 6
 OLLAMA = os.environ.get("BLUXURY_CONTEXT_OLLAMA", "http://127.0.0.1:11434")
 EMBED_MODEL = os.environ.get("BLUXURY_CONTEXT_EMBED_MODEL", "nomic-embed-text")
@@ -42,7 +42,7 @@ import home  # noqa: E402
 
 STORE = home.store()
 WINDOW, OVERLAP, MAX_SYMBOL_CHUNK = 60, 10, 150
-MAX_FILE_BYTES, MAX_FILES = 400_000, 8000
+MAX_FILE_BYTES, MAX_FILES = 1_000_000, 8000
 VEC_WEIGHT = float(os.environ.get("BLUXURY_CONTEXT_VEC_WEIGHT", "0.35"))
 ADAPTIVE = os.environ.get("BLUXURY_CONTEXT_ADAPTIVE", "1") != "0"
 DATA_WEIGHT = float(os.environ.get("BLUXURY_CONTEXT_DATA_WEIGHT", "0.8"))
@@ -897,7 +897,10 @@ def tool_search_code(args: dict) -> str:
 
 
 def tool_find_symbol(args: dict) -> str:
-    name = str(args.get("name", "")).strip()
+    names = several(args, "name")
+    if len(names) > 1:
+        return "\n\n".join(tool_find_symbol({**args, "name": n}) for n in names)
+    name = names[0] if names else ""
     if not name:
         return "Give a symbol name, e.g. 'createUser' or 'Cart.total'."
     idx = get_index(args.get("root"))
@@ -995,7 +998,78 @@ def tool_find_references(args: dict) -> str:
         (f"\n(limit reached: {len(refs)} shown)" if len(refs) >= _i(args, "limit", 60, 1, 300) else "")
 
 
+def outline_rows(symbols: list[dict], docs: bool = False) -> list[str]:
+    """One line per symbol: indentation, line range, signature. Also used by the hooks (guide.py)."""
+    kinds = {s["qual"]: s["kind"] for s in symbols}
+    out, hidden = [], 0
+    for s in symbols:
+        depth = s["qual"].count(".")
+        parent = kinds.get(s["qual"].rsplit(".", 1)[0], "") if depth else ""
+        if depth and parent not in CONTAINER_KINDS and s["end"] - s["start"] < 3 and not s["doc"]:
+            hidden += 1  # tiny undocumented helpers inside a function: noise in an overview
+            continue
+        text = re.sub(r"^(export\s+(default\s+)?)?(pub(\(\w+\))?\s+)?(function\*?|def|func|fn|fun|sub)\s+", "", label(s))
+        if not re.search(rf"\b{re.escape(s['kind'])}\b", text, re.I) and s["kind"] in CONTAINER_KINDS:
+            text = f"{s['kind']} {text}"
+        if s["kind"] == "constant":  # NAME = start of value; keyword and trailing comment add nothing here
+            text = re.sub(r"^(export\s+)?(const|let|var|static|final|pub)\s+", "", text)
+            text = re.sub(r"\s+(//|#).*$", "", text)
+        cap = 50 if s["kind"] == "constant" else 100
+        text = text if len(text) <= cap else text[:cap - 1] + "…"
+        rng = f"{s['start']}" if s["end"] == s["start"] else f"{s['start']}-{s['end']}"
+        doc = f"  — {s['doc'][:80]}" if docs and s["doc"] else ""
+        out.append(f"{'  ' * (depth + 1)}{rng} {text}{doc}")
+    if hidden:
+        out.append(f"  (+{hidden} small nested helpers not shown)")
+    return out
+
+
+def several(args: dict, key: str) -> list[str]:
+    """'a, b, c' or ["a", "b"] -> its parts (one call instead of several)."""
+    v = args.get(key, "")
+    parts = v if isinstance(v, list) else re.split(r"\s*,\s*", str(v))
+    return [str(x).strip() for x in parts if str(x).strip()][:12]
+
+
+MARKERS = (".git", "package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml", "composer.json")
+
+
+def locate(args: dict) -> dict:
+    """Accepts the paths Claude really uses: absolute ones, files of another project, and paths relative to a
+    sub-folder (src/a.js when the index knows app/src/a.js)."""
+    path = args.get("path")
+    if not isinstance(path, str) or not path.strip() or "," in path:
+        return args
+    raw = path.strip()
+    m = re.match(r"^/([a-zA-Z])/(.*)", raw) if os.name == "nt" else None  # Git Bash paths
+    p = Path(f"{m.group(1)}:/{m.group(2)}" if m else os.path.expanduser(raw))
+    root = Path(args.get("root") or os.environ.get("BLUXURY_CONTEXT_ROOT") or os.getcwd()).resolve()
+    if p.is_absolute():
+        p = p.resolve()
+        if p == root:
+            return {**args, "path": ""}
+        if root in p.parents:
+            return {**args, "path": p.relative_to(root).as_posix()}
+        if not p.exists() or args.get("root"):
+            return args
+        base = p if p.is_dir() else p.parent
+        new = next((d for d in [base, *base.parents] if any((d / x).exists() for x in MARKERS)), base)
+        return {**args, "root": str(new), "path": "" if p == new else p.relative_to(new).as_posix()}
+    rel = raw.replace("\\", "/").strip("/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    if (root / rel).exists():
+        return {**args, "path": rel}
+    idx = get_index(args.get("root"))
+    idx.refresh()
+    ends = [f for f in idx.files if f.endswith("/" + rel)]
+    return {**args, "path": ends[0] if len(ends) == 1 else rel}
+
+
 def tool_outline(args: dict) -> str:
+    paths = several(args, "path")
+    if len(paths) > 1:
+        return "\n\n".join(tool_outline(locate({**args, "path": x})) for x in paths)
     idx = get_index(args.get("root"))
     idx.refresh()
     path = str(args.get("path", "")).replace("\\", "/").strip("/")
@@ -1016,29 +1090,7 @@ def tool_outline(args: dict) -> str:
                         k = kids.get(s["qual"]) or []
                         out.append(f"  {s['kind']} {s['name']}" + (f": {', '.join(k)}" if k else ""))
                 return "\n".join(out)
-            kinds = {s["qual"]: s["kind"] for s in f["symbols"]}
-            out, hidden = [f"{path} ({f['lines']} lines; start-end, signature)"], 0
-            for s in f["symbols"]:
-                depth = s["qual"].count(".")
-                parent = kinds.get(s["qual"].rsplit(".", 1)[0], "") if depth else ""
-                if depth and parent not in CONTAINER_KINDS and s["end"] - s["start"] < 3 and not s["doc"]:
-                    hidden += 1  # tiny undocumented helpers inside a function: noise in an overview
-                    continue
-                text = re.sub(r"^(export\s+(default\s+)?)?(pub(\(\w+\))?\s+)?(function\*?|def|func|fn|fun|sub)\s+", "",
-                              label(s))
-                if not re.search(rf"\b{re.escape(s['kind'])}\b", text, re.I) and s["kind"] in CONTAINER_KINDS:
-                    text = f"{s['kind']} {text}"
-                if s["kind"] == "constant":  # NAME = start of value; keyword and trailing comment add nothing here
-                    text = re.sub(r"^(export\s+)?(const|let|var|static|final|pub)\s+", "", text)
-                    text = re.sub(r"\s+(//|#).*$", "", text)
-                cap = 50 if s["kind"] == "constant" else 100
-                text = text if len(text) <= cap else text[:cap - 1] + "…"
-                rng = f"{s['start']}" if s["end"] == s["start"] else f"{s['start']}-{s['end']}"
-                doc = f"  — {s['doc'][:80]}" if docs and s["doc"] else ""
-                out.append(f"{'  ' * (depth + 1)}{rng} {text}{doc}")
-            if hidden:
-                out.append(f"  (+{hidden} small nested helpers not shown)")
-            return "\n".join(out)
+            return "\n".join([f"{path} ({f['lines']} lines; start-end, signature)"] + outline_rows(f["symbols"], docs))
         files = sorted(r for r in idx.files if r.startswith(path + "/") or not path)
     if not files:
         return f"No file or folder {path!r} in the index."
@@ -1259,6 +1311,11 @@ def tool_rename_symbol(args: dict) -> str:
     return "\n".join(summary) + "\nDone. Files changed on disk: Read them again before using Edit on them."
 
 
+SIDE = re.compile(r"(^|/)(tests?|__tests__|spec|scripts|migrations|fixtures|examples?|benchmarks?|docs)/|[._](test|spec)\."
+                  r"|(^|/)(bench|test_)", re.I)
+MAP_ROWS = 8
+
+
 def tool_repo_map(args: dict) -> str:
     idx = get_index(args.get("root"))
     idx.refresh()
@@ -1276,8 +1333,11 @@ def tool_repo_map(args: dict) -> str:
         in_path = len(focus_terms & set(tokens(rel))) / len(focus_terms)
         return (1 + 3 * density) * (1 + 6 * in_path) ** 2
 
+    def weight(rel):  # tests and helper scripts use everything, but they aren't what the project is
+        return 0.15 if SIDE.search(rel) and not focus_terms else 1.0
+
     files = [r for r in pr if idx.files[r]["symbols"] and (not path or r.startswith(path))]
-    files.sort(key=lambda r: -pr[r] * boost(r))
+    files.sort(key=lambda r: -pr[r] * boost(r) * weight(r))
     out, used = [], 0
     for rel in files:
         f = idx.files[rel]
@@ -1285,9 +1345,10 @@ def tool_repo_map(args: dict) -> str:
         keep = [s for s in f["symbols"] if s["qual"].count(".") <= 1 and (s["end"] - s["start"] >= 2 or s["kind"] == "class")]
         if focus_terms:  # symbols about the topic first
             keep.sort(key=lambda s: -len(focus_terms & set(tokens(s["qual"] + " " + s["sig"]))))
-        for s in keep[:15]:
-            block.append(f"  {'  ' * s['qual'].count('.')}{s['start']}: {label(s)}")
-        text = "\n".join(block) + (f"\n  … +{len(keep) - 15} more (outline {rel})" if len(keep) > 15 else "")
+        for s in keep[:MAP_ROWS]:
+            sig = re.sub(r"^(export\s+(default\s+)?)?(function\*?|def|func|fn)\s+", "", label(s))
+            block.append(f"  {'  ' * s['qual'].count('.')}{s['start']}: {sig if len(sig) <= 90 else sig[:89] + '…'}")
+        text = "\n".join(block) + (f"\n  … +{len(keep) - MAP_ROWS} more" if len(keep) > MAP_ROWS else "")
         if used + len(text) > budget:
             if not out:
                 out.append(text[:budget])
@@ -1319,7 +1380,7 @@ TOOLS = [
      "description": "Names, kinds, line ranges and signatures of every function/class/method in a file (no bodies), "
                     "or a one-line summary per file for a folder. Much cheaper than reading the file.",
      "inputSchema": {"type": "object", "properties": {
-         "path": {"type": "string", "description": "File or folder, relative to the project"},
+         "path": {"type": "string", "description": "File or folder; several files: comma-separated"},
          "names_only": {"type": "boolean", "description": "Just names, grouped by class (smallest output)"},
          "docs": {"type": "boolean", "description": "Add each symbol's first doc line"},
          "max_files": {"type": "integer"}, **ROOT_PROP}, "required": ["path"]},
@@ -1328,7 +1389,8 @@ TOOLS = [
      "description": "Exact lookup of a function, class or method by name (or Class.method). Returns just its lines. "
                     "Use include_body=false to get only the signature.",
      "inputSchema": {"type": "object", "properties": {
-         "name": {"type": "string"}, "path": {"type": "string", "description": "Optional: only files containing this"},
+         "name": {"type": "string", "description": "Name or Class.method; several: comma-separated"},
+         "path": {"type": "string", "description": "Optional: only files containing this"},
          "include_body": {"type": "boolean"}, "max_lines": {"type": "integer"}, "limit": {"type": "integer"},
          **ROOT_PROP}, "required": ["name"]},
      "handler": tool_find_symbol},
@@ -1392,6 +1454,18 @@ TOOLS = [
 ]
 
 
+# Claude Code hides MCP tools behind a search step unless they say otherwise; these four are the everyday ones,
+# the rest stay hidden until needed.
+for _t in TOOLS:
+    if _t["name"] in ("outline", "find_symbol", "find_references", "search_code"):
+        _t["_meta"] = {"anthropic/alwaysLoad": True}
+INSTRUCTIONS = ("Reading code costs the most tokens. Use these instead of cat/sed/grep/Read on code: outline (a file's "
+                "functions with lines), find_symbol (just the functions you name; several at once), find_references "
+                "(real uses through imports), search_code (plain-English question), repo_map (project overview), "
+                "call_graph (a flow through files), replace_symbol / insert_code / rename_symbol (edit by name without "
+                "reading the file). Paths may be absolute, also in another project.")
+
+
 # ------------------------------------------------------------------ savings stats (savings_report.py)
 def record_stats(tool: str, args: dict, text: str):
     """One line per tool call: characters returned, and — only where it is clear — what Claude would otherwise
@@ -1407,7 +1481,7 @@ def record_stats(tool: str, args: dict, text: str):
             files = dict.fromkeys(re.findall(r"^── (.+?):\d+", text, re.M))
             instead = sum(sizes.get(f, 0) for f in files)
         elif tool == "outline":
-            instead = sizes.get(str(args.get("path", "")).replace("\\", "/").strip("/"), 0)
+            instead = sum(sizes.get(x.replace("\\", "/").strip("/"), 0) for x in several(args, "path"))
         elif tool == "search_code":
             m = re.search(r"^── (.+?):\d+", text, re.M)
             instead = sizes.get(m.group(1), 0) if m else 0
@@ -1444,7 +1518,8 @@ def main():
         try:
             if method == "initialize":
                 reply(mid, {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
-                            "capabilities": {"tools": {}}, "serverInfo": {"name": "bluxury-context", "version": VERSION}})
+                            "capabilities": {"tools": {}}, "instructions": INSTRUCTIONS,
+                            "serverInfo": {"name": "bluxury-context", "version": VERSION}})
             elif method == "ping":
                 reply(mid, {})
             elif method == "tools/list":
@@ -1456,8 +1531,10 @@ def main():
                     reply(mid, error={"code": -32602, "message": f"unknown tool {p.get('name')}"})
                     continue
                 try:
-                    text, err = t["handler"](p.get("arguments") or {}), False
-                    record_stats(t["name"], p.get("arguments") or {}, text)
+                    call_args = locate(p.get("arguments") or {})
+                    text, err = t["handler"](call_args), False
+                    record_stats(t["name"], call_args, text)
+                    (STORE / "last_tool").touch()  # the hooks' reminder stays quiet while the tools are used
                 except Exception as exc:  # noqa: BLE001
                     text, err = f"{type(exc).__name__}: {exc}", True
                 reply(mid, {"content": [{"type": "text", "text": text}], "isError": err})

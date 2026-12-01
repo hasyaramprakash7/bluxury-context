@@ -9,6 +9,7 @@ command output). A saving is counted only where it is clear what Claude would ha
   find_symbol / outline   reading the whole file(s) instead
   search_code             reading the top result's file instead
   trimmed output          the full output instead
+  read / code guide       the whole file or listing instead (later looks at parts of it cost extra, not subtracted)
 The other tools (find_references, call_graph, repo_map, rename …) are counted as calls but claim no saving, so the
 total is a floor, not a guess. Tokens = characters / 4. BLUXURY_CONTEXT_STATS=0 stops recording.
 """
@@ -56,17 +57,21 @@ def main(argv):
     first = time.strftime("%d %b %Y", time.localtime(min(r["t"] for r in rows)))
     print(f"bluxury-context savings since {first}" + (f" (project: {project})" if project else ""))
     print(f"\n  {'':16}{'calls':>7}{'tokens used':>14}{'instead':>12}{'saved':>10}")
-    tot_used = tot_inst = 0
+    tot_used = tot_inst = notes = 0
     for tool, (n, used, inst, counted) in sorted(by.items(), key=lambda x: -x[1][0]):
         used_c = sum(r["used"] for r in rows if r["tool"] == tool and r.get("instead"))
         saved = (inst - used_c) // 4
         tot_used += used_c
         tot_inst += inst
+        if tool == "handoff":
+            notes = used
         print(f"  {tool:16}{n:>7}{used // 4:>14,}{(inst // 4 if counted else 0):>12,}"
               f"{(f'{saved:,}' if counted else '-'):>10}")
     saved = (tot_inst - tot_used) // 4
     pct = (1 - tot_used / tot_inst) if tot_inst else 0
     print(f"\n  Counted savings: {saved:,} tokens ({pct:.0%} less than reading/printing it all).")
+    if notes:
+        print(f"  Handoff notes added: {notes // 4:,} tokens. Net: {saved - notes // 4:,} tokens.")
     print("  Each saved token also stays out of every later message of that chat, so the real effect on usage is "
           "larger;\n  calls without a clear alternative (references, call graph, map, rename) are not counted.")
 

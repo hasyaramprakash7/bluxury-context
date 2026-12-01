@@ -15,8 +15,11 @@
     "SessionEnd": [
       {"matcher": "", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/handoff_hook.py\"", "timeout": 30}]}
     ],
+    "PreToolUse": [
+      {"matcher": "Read", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/guide_hook.py\"", "timeout": 20}]}
+    ],
     "PostToolUse": [
-      {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/trim_hook.py\"", "timeout": 20}]}
+      {"matcher": "Bash|PowerShell|Grep", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/trim_hook.py\"", "timeout": 20}]}
     ]
   }
 }

@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parent.parent
 HOME = tempfile.mkdtemp(prefix="bluxury-home-")
 os.environ["BLUXURY_CONTEXT_HOME"] = HOME
 os.environ["BLUXURY_CONTEXT_OLLAMA"] = "http://127.0.0.1:9"  # nothing listens there: keyword-only search
+os.environ.pop("CLAUDE_PROJECT_DIR", None)  # the tests may run inside Claude Code
 sys.path.insert(0, str(HERE))
 from mcp_client import MCPClient  # noqa: E402
 

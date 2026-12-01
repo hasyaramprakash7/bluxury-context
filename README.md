@@ -20,7 +20,7 @@ Free and open source (MIT). Runs entirely on your own machine: no account, no AP
 
 | | |
 |---|---|
-| **78% fewer tokens** per code question | one function instead of the whole file (1,656 vs 7,695 tokens) |
+| **78% fewer tokens** per code question answered with the tools (benchmark) | one function instead of the whole file (1,656 vs 7,695 tokens) |
 | **76 of 80** "who uses this?" answers exactly right | Serena: 51 of 80, plain text search: 52 of 80 (answer key: real language servers) |
 | **2–5× faster** lookups than Serena | 28–127 ms per lookup, starts in under 1 second |
 | **83% smaller** long command output | every error and warning line kept |
@@ -33,6 +33,10 @@ whole files read to find one function, long test and build logs, and the same ex
 compact or in a new chat. That's where your usage limit goes.
 
 BLuxury Context cuts all three:
+
+And it makes sure the tools get used: tools nobody calls save nothing, so the everyday ones are loaded from the start, a
+whole-file read or a long listing of code comes back as an outline first (asking again always gives the full
+text), and Claude gets a short reminder, at most 3 per chat, when it drifts back to plain grep and cat.
 
 1. **Code tools that understand your project.** Instead of reading a 900-line file, Claude asks for the one
    function it needs, an outline of the file, or a map of the project. It can see who really calls a function
@@ -137,7 +141,7 @@ Tips:
 |---|---|
 | `repo_map` | Ranked map of the project (most-used code first) within a token budget; `focus` ranks around a topic |
 | `outline` | Every class, function, method and top-level constant of a file with line ranges and signatures, no bodies. `names_only=true` for the smallest version; a folder gives one line per file |
-| `find_symbol` | The exact code of a function, class, method or constant by name (`Class.method` works) |
+| `find_symbol` | The exact code of a function, class, method or constant by name (`Class.method` works; several names in one call, comma-separated) |
 | `find_references` | Every **real** use of one definition: follows imports, aliases, re-exports, namespace imports, `self`/`this` and simple types. Skips comments, strings, object keys and unrelated things that share the name |
 | `call_graph` | What a function calls (each resolved to `file:line`) and who calls it, up to 3 levels deep |
 | `rename_symbol` | Rename a definition and its real uses across files. Preview first; `apply=true` writes |
@@ -215,12 +219,28 @@ Both called over MCP the way Claude Code calls them, default settings, the same 
 | `pytest -v`, `npm run build` | 11–17% fewer |
 | short output (under 6,000 characters) | unchanged |
 
-### 5. Automatic handoff
+### 5. Replay of real chats, 4.3 vs 4.4
+
+Two days of real coding chats (541 shell commands, 623,218 tokens of output) put through both versions' hooks:
+
+| | 4.3 | **4.4** |
+|---|---|---|
+| shell output removed before Claude reads it | under 0.1% | **13.6%** |
+| same, all 3,727 commands of older chats too | 0.1% | **8.1%** |
+| time the hook adds per command | 0.36 s | **0.13 s** |
+
+This is an upper bound for those chats: Claude then looks at some of those lines again with `find_symbol` or a
+ranged Read, and that costs something. It is a replay, not a live A/B test. Use `savings_report.py` for your own
+numbers. In those same two days, before 4.4, Claude called the code tools only twice against about 325 plain
+lookups; that is what 4.4 sets out to change.
+
+### 6. Automatic handoff
 
 Tested in real Claude Code sessions: a manual `/compact` ran the PreCompact and PostCompact hooks successfully,
 a closed chat saved its handoff, and a brand-new chat in the same folder received it at start-up. The full compact
 cycle is also covered by the automated tests. Saving costs no tokens (it reads the chat record, no AI involved).
-A new chat receives about 500–2,500 tokens of handoff instead of you re-explaining the task.
+A new chat receives up to about 1,100 tokens of handoff instead of you re-explaining the task; after a compact, up to
+about 500.
 
 ### What the numbers don't show (honest limits)
 
@@ -232,6 +252,7 @@ A new chat receives about 500–2,500 tokens of handoff instead of you re-explai
   searched the open file. BLuxury Context reads the imports itself and doesn't need one.
 - **Vague plain-English questions** still miss about 1 in 3; Claude then falls back to its normal search. Exact
   names (`find_symbol`, `outline`) are always exact.
+- **Always-loaded tools cost about 800 tokens per chat** (their descriptions). Very short chats don't earn that back.
 - **Framework wiring** (which URL calls which view, dependency injection) isn't understood.
 - **A whole real chat, before vs after:** one long real coding chat (a WhatsApp business app feature, made before
   BLuxury Context was installed) produced about 218,000 tokens of tool output. Of that, 25,458 tokens were 9
@@ -273,7 +294,8 @@ long chat ──► context 80% full ──► PreCompact: facts saved from the 
 chat closed ──► SessionEnd: handoff saved
 new chat ──► SessionStart: the newest handoff in full, plus a list of the other recent chats in that folder
 ```
-Handoffs are kept per folder in `~/.bluxury-context/handoffs/`. Work done on another project from this folder is
+Handoffs are kept per project (the folder the chat was started in, wherever its shell moves later) in
+`~/.bluxury-context/handoffs/`. Work done on another project from this folder is
 saved under that project too. Claude Code can't open a new chat window by itself, so after a compact the chat
 simply continues in the same window.
 
@@ -293,6 +315,8 @@ simply continues in the same window.
 | `BLUXURY_CONTEXT_HANDOFF=0` | handoff off |
 | `BLUXURY_CONTEXT_HANDOFF_DAYS` | how old a handoff may be and still be offered to a new chat (default 3) |
 | `BLUXURY_CONTEXT_TRIM=0` | output trimmer off |
+| `BLUXURY_CONTEXT_GUIDE=0` | no outline-first reads and no reminders |
+| `BLUXURY_CONTEXT_GUIDE_CHARS` | how big a code read must be to come back as an outline (default 12000 characters) |
 | `BLUXURY_CONTEXT_STATS=0` | stop recording savings |
 | `BLUXURY_CONTEXT_RULES=0` | no tool note at chat start (plugin) |
 | `# full` at the end of a command | that command's output untrimmed |
@@ -311,8 +335,21 @@ if you use it, your own local Ollama.
 ```
 python -m unittest discover -s tests -v
 ```
-23 tests: every tool over real MCP, references through imports, aliases and re-exports, rename, call graph, the
-handoff cycle and the trimmer. They run on GitHub for Windows, macOS and Linux on every push.
+41 tests: every tool over real MCP, references through imports, aliases and re-exports, rename, call graph, the
+handoff cycle, the outline-first reads, the reminder and the trimmer. They run on GitHub for Windows, macOS and Linux on every push.
+
+## Changes
+
+**4.4.0**
+- Outline first for whole-file reads and wide code listings; the same request again gives the full text, and after
+  three such repeats guidance stops for that chat.
+- `outline`, `find_symbol`, `find_references` and `search_code` load without a tool-search step; several names or
+  files in one call; absolute paths, other projects and paths relative to a sub-folder work.
+- Handoff saved under the project instead of wherever the shell was (a new chat could miss it); older ones saved
+  under sub-folders are found. Claude's thinking no longer crowds out the summary, files changed by scripts are
+  listed, a chat that only said "hi" no longer hides real work, and the note after a compact is much shorter.
+- Trimmer: `| tail` and `| head` no longer switch it off, search hits are shortened instead of cut away, nothing is
+  trimmed for under 10% gain. Project map: code before tests and scripts. Hooks run about 2.7 times faster.
 
 ## License
 

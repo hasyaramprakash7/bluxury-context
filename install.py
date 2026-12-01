@@ -6,7 +6,7 @@
   py -3.11 install.py --index <folder>     also pre-build the code index for that project
 
 What it changes (uninstall.py undoes all of it):
-  ~/.claude/settings.json      + hooks: output trimmer (PostToolUse) and automatic handoff (PreCompact, PostCompact,
+  ~/.claude/settings.json      + hooks: output trimmer (PostToolUse), read guide (PreToolUse), handoff (PreCompact, PostCompact,
                                  SessionStart, SessionEnd); env CLAUDE_AUTOCOMPACT_PCT_OVERRIDE — backed up first
   ~/.claude.json (via CLI)     + MCP server "bluxury-context" (repo_map, outline, find_symbol, find_references, search_code)
   ~/.claude/skills/handoff/    + the /handoff skill (a hand-written handoff, when you want one)
@@ -29,14 +29,14 @@ HERE = Path(__file__).resolve().parent
 CLAUDE = Path.home() / ".claude"
 SETTINGS = CLAUDE / "settings.json"
 PY = Path(sys.executable).as_posix()
-# the MCP server runs in the project's own venv when present (it has tree-sitter); hooks need only the stdlib
+# the MCP server runs in the project's own venv when present (it has tree-sitter); the hooks use it for outlines
 _venv = HERE / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 SERVER_PY = _venv.as_posix() if _venv.exists() else PY
 NAME = "bluxury-context"
 MARKS = [("<!-- bluxury-context:start -->", "<!-- bluxury-context:end -->"),
          ("<!-- luxury-context:start -->", "<!-- luxury-context:end -->"),  # older names
          ("<!-- cheap-context:start -->", "<!-- cheap-context:end -->")]
-OURS = ("trim_hook.py", "handoff_hook.py")
+OURS = ("trim_hook.py", "handoff_hook.py", "guide_hook.py")
 HANDOFF_EVENTS = {"PreCompact": "", "PostCompact": "", "SessionStart": "", "SessionEnd": ""}
 COMPACT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 
@@ -56,7 +56,7 @@ def remove_our_hooks(settings: dict) -> None:
 
 
 def cmd(script: str) -> str:
-    return f'"{PY}" "{(HERE / script).as_posix()}"'
+    return f'"{SERVER_PY}" "{(HERE / script).as_posix()}"'
 
 
 def install_settings(compact_at: int):
@@ -70,8 +70,11 @@ def install_settings(compact_at: int):
     remove_our_hooks(settings)  # no duplicates on re-run, and drops an old cheap-context path
     hooks = settings.setdefault("hooks", {})
     hooks.setdefault("PostToolUse", []).append(
-        {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": cmd("trim_hook.py"), "timeout": 20}]})
-    step("output trimmer hook added (Bash and PowerShell output over 6,000 characters)")
+        {"matcher": "Bash|PowerShell|Grep", "hooks": [{"type": "command", "command": cmd("trim_hook.py"), "timeout": 20}]})
+    step("output trimmer hook added (long command output and big code dumps)")
+    hooks.setdefault("PreToolUse", []).append(
+        {"matcher": "Read", "hooks": [{"type": "command", "command": cmd("guide_hook.py"), "timeout": 20}]})
+    step("read guide hook added (outline first for big code files)")
     for event, matcher in HANDOFF_EVENTS.items():
         hooks.setdefault(event, []).append(
             {"matcher": matcher, "hooks": [{"type": "command", "command": cmd("handoff_hook.py"), "timeout": 30}]})
