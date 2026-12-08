@@ -36,7 +36,7 @@ NAME = "bluxury-context"
 MARKS = [("<!-- bluxury-context:start -->", "<!-- bluxury-context:end -->"),
          ("<!-- luxury-context:start -->", "<!-- luxury-context:end -->"),  # older names
          ("<!-- cheap-context:start -->", "<!-- cheap-context:end -->")]
-OURS = ("trim_hook.py", "handoff_hook.py", "guide_hook.py")
+OURS = ("trim_hook.py", "handoff_hook.py", "guide_hook.py", "browser_hook.py")
 HANDOFF_EVENTS = {"PreCompact": "", "PostCompact": "", "SessionStart": "", "SessionEnd": ""}
 COMPACT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 
@@ -75,6 +75,12 @@ def install_settings(compact_at: int):
     hooks.setdefault("PreToolUse", []).append(
         {"matcher": "Read", "hooks": [{"type": "command", "command": cmd("guide_hook.py"), "timeout": 20}]})
     step("read guide hook added (outline first for big code files)")
+    browser = cmd("browser_hook.py")
+    hooks["PreToolUse"].append({"matcher": "mcp__.*(claude-in-chrome|Claude_Browser)__(computer|browser_batch)$",
+                                "hooks": [{"type": "command", "command": browser, "timeout": 20}]})
+    hooks["PostToolUse"].append({"matcher": "mcp__.*(claude-in-chrome|Claude_Browser)__.*",
+                                 "hooks": [{"type": "command", "command": browser, "timeout": 20}]})
+    step("browser saver hooks added (smaller screenshots, shorter page dumps)")
     for event, matcher in HANDOFF_EVENTS.items():
         hooks.setdefault(event, []).append(
             {"matcher": matcher, "hooks": [{"type": "command", "command": cmd("handoff_hook.py"), "timeout": 30}]})

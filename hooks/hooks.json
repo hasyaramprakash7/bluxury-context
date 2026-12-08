@@ -16,9 +16,11 @@
       {"matcher": "", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/handoff_hook.py\"", "timeout": 30}]}
     ],
     "PreToolUse": [
+      {"matcher": "mcp__.*(claude-in-chrome|Claude_Browser)__(computer|browser_batch)$", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/browser_hook.py\"", "timeout": 20}]},
       {"matcher": "Read", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/guide_hook.py\"", "timeout": 20}]}
     ],
     "PostToolUse": [
+      {"matcher": "mcp__.*(claude-in-chrome|Claude_Browser)__.*", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/browser_hook.py\"", "timeout": 20}]},
       {"matcher": "Bash|PowerShell|Grep", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/trim_hook.py\"", "timeout": 20}]}
     ]
   }

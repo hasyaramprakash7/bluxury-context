@@ -34,7 +34,7 @@ import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "4.4.0"
+VERSION = "4.5.0"
 INDEX_FORMAT = 6
 OLLAMA = os.environ.get("BLUXURY_CONTEXT_OLLAMA", "http://127.0.0.1:11434")
 EMBED_MODEL = os.environ.get("BLUXURY_CONTEXT_EMBED_MODEL", "nomic-embed-text")

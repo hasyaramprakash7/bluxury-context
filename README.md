@@ -32,7 +32,7 @@ Every message you send makes Claude re-read the whole conversation so far. What 
 whole files read to find one function, long test and build logs, and the same explanations repeated after a
 compact or in a new chat. That's where your usage limit goes.
 
-BLuxury Context cuts all three:
+BLuxury Context cuts all four:
 
 And it makes sure the tools get used: tools nobody calls save nothing, so the everyday ones are loaded from the start, a
 whole-file read or a long listing of code comes back as an outline first (asking again always gives the full
@@ -45,7 +45,10 @@ text), and Claude gets a short reminder, at most 3 per chat, when it drifts back
 2. **Automatic handoff.** Before every compact and when a chat ends, the hard facts of the chat are saved: what
    you asked for, the task list, files changed, commits, open errors. After the compact, and in your next chat
    in the same folder, Claude gets them back. No "where were we?", no re-explaining.
-3. **Trimmed command output.** Long, repetitive output (logs, test runs, builds) is cut to its start, its end and
+3. **Smaller browser output.** Screenshots Claude takes without asking for a size come back at 0.6 scale (about a
+   third of the tokens; clicks still land where they should). Long page text, element trees and logs keep their
+   start, end and error lines, and an exact repeat of an earlier result becomes a one-line note.
+4. **Trimmed command output.** Long, repetitive output (logs, test runs, builds) is cut to its start, its end and
    every error and warning line. The full output is saved to a file in case Claude needs it.
 
 You don't change how you work. You talk to Claude as usual; it picks these tools by itself.
@@ -234,7 +237,20 @@ ranged Read, and that costs something. It is a replay, not a live A/B test. Use 
 numbers. In those same two days, before 4.4, Claude called the code tools only twice against about 325 plain
 lookups; that is what 4.4 sets out to change.
 
-### 6. Automatic handoff
+### 6. Browser (4.5), replay of all real browser use
+
+Every browser call in about three weeks of real chats (2,340 screenshots), put through `browser_hook.py`:
+
+| | before | **4.5** |
+|---|---|---|
+| screenshots | 1,241,000 tokens | **858,000 (31% less)** |
+| page text, trees, logs | 1,228,000 tokens | 1,204,000 (2% less) |
+| all browser output | 2,469,000 tokens | **2,062,000 (16% less)** |
+
+Each screenshot also stays in the chat for every later message, so the effect on usage is larger than one count.
+Live test: a long encyclopedia page went from 24,486 to 6,260 characters, and 0.6-scale screenshots stayed readable.
+
+### 7. Automatic handoff
 
 Tested in real Claude Code sessions: a manual `/compact` ran the PreCompact and PostCompact hooks successfully,
 a closed chat saved its handoff, and a brand-new chat in the same folder received it at start-up. The full compact
@@ -316,6 +332,8 @@ simply continues in the same window.
 | `BLUXURY_CONTEXT_HANDOFF_DAYS` | how old a handoff may be and still be offered to a new chat (default 3) |
 | `BLUXURY_CONTEXT_TRIM=0` | output trimmer off |
 | `BLUXURY_CONTEXT_GUIDE=0` | no outline-first reads and no reminders |
+| `BLUXURY_CONTEXT_BROWSER=0` | browser output left as it is |
+| `BLUXURY_CONTEXT_SHOT_SCALE` | screenshot scale when Claude asks for none (default 0.6; 1 = full size) |
 | `BLUXURY_CONTEXT_GUIDE_CHARS` | how big a code read must be to come back as an outline (default 12000 characters) |
 | `BLUXURY_CONTEXT_STATS=0` | stop recording savings |
 | `BLUXURY_CONTEXT_RULES=0` | no tool note at chat start (plugin) |
@@ -335,10 +353,16 @@ if you use it, your own local Ollama.
 ```
 python -m unittest discover -s tests -v
 ```
-41 tests: every tool over real MCP, references through imports, aliases and re-exports, rename, call graph, the
-handoff cycle, the outline-first reads, the reminder and the trimmer. They run on GitHub for Windows, macOS and Linux on every push.
+51 tests: every tool over real MCP, references through imports, aliases and re-exports, rename, call graph, the
+handoff cycle, the outline-first reads, the reminder, the browser saver and the trimmer. They run on GitHub for Windows, macOS and Linux on every push.
 
 ## Changes
+
+**4.5.0**
+- Browser saver for Claude in Chrome and the desktop app's built-in browser: screenshots at 0.6 scale unless Claude
+  asks for a size (zoom and screenshots saved for you are never changed), long page text, element trees and logs
+  shortened with the full text saved, exact repeats replaced by a note. It never approves anything on your behalf:
+  it only changes the size of the screenshot asked for.
 
 **4.4.0**
 - Outline first for whole-file reads and wide code listings; the same request again gives the full text, and after
