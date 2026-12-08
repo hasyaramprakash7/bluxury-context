@@ -353,7 +353,7 @@ if you use it, your own local Ollama.
 ```
 python -m unittest discover -s tests -v
 ```
-51 tests: every tool over real MCP, references through imports, aliases and re-exports, rename, call graph, the
+49 tests: every tool over real MCP, references through imports, aliases and re-exports, rename, call graph, the
 handoff cycle, the outline-first reads, the reminder, the browser saver and the trimmer. They run on GitHub for Windows, macOS and Linux on every push.
 
 ## Changes
