@@ -1,2 +1,2 @@
 tree-sitter>=0.25
-tree-sitter-language-pack>=1.6
+tree-sitter-language-pack>=1.6,<2  # 2.0 changed how JavaScript is parsed: functions went missing
